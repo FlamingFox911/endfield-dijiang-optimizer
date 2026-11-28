@@ -23,9 +23,8 @@ export function HardAssignmentWorkTimeControls({ operatorName, goal, onChange }:
         value={goal.hoursPerDay === 0 ? "" : goal.hoursPerDay}
         onChange={(event) => onChange({ mode: "minimum", hoursPerDay: Number(event.target.value) })} />
     </label>}
-    <small className="workTimeHelp">{goal?.mode === "maximize"
-      ? "Prioritize actual working hours, then production. This may reduce output elsewhere."
-      : goal?.mode === "minimum" ? "Meet this working-time target before optimizing production. Mood and recovery count; scheduled hours alone do not."
-        : "Reserve this placement; let the optimizer choose working time for production."}</small>
+    {goal && <small className="workTimeHelp">{goal.mode === "maximize"
+      ? "More work time can reduce production elsewhere."
+      : "The planner tries to meet this target before improving production."}</small>}
   </div>;
 }

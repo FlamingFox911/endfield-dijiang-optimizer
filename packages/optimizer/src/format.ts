@@ -3,11 +3,14 @@ import type { GameCatalog, OptimizationResult, UpgradeRecommendationResult } fro
 import { formatScorePoints } from "./score-format.js";
 import { formatShiftTime } from "@endfield/data";
 
-export function formatProjectedOutputChange(change: { productKind: string; before: number; after: number }): string {
-  const delta = change.after - change.before;
+export function formatOutputRateDelta(delta: number): string {
   const magnitude = Math.abs(delta);
   const gain = magnitude > 0 && magnitude < 0.01 ? "<0.01" : magnitude.toFixed(2);
-  return `${formatProductKind(change.productKind)}: ${change.before.toFixed(2)} → ${change.after.toFixed(2)} units/hr (${delta < 0 ? "-" : delta > 0 ? "+" : ""}${gain}/hr)`;
+  return `${delta < 0 ? "-" : delta > 0 ? "+" : ""}${gain}/hr`;
+}
+
+export function formatProjectedOutputChange(change: { productKind: string; before: number; after: number }): string {
+  return `${formatProductKind(change.productKind)}: ${change.before.toFixed(2)} → ${change.after.toFixed(2)} units/hr (${formatOutputRateDelta(change.after - change.before)})`;
 }
 
 function formatRoomKind(roomKind: string): string {

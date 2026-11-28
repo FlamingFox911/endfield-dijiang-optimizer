@@ -65,7 +65,7 @@ describe("SKPort roster capture bookmarklet", () => {
     dom.window.fetch = fetch as unknown as typeof dom.window.fetch;
     try {
       dom.window.eval(SKPORT_CAPTURE_BOOKMARKLET.slice("javascript:".length).replace("await import(moduleUrl)", "window.__officialModule"));
-      await vi.waitFor(() => expect(dom.window.document.querySelector("[data-capture-status]")?.textContent).toContain("helper is listening"));
+      await vi.waitFor(() => expect(dom.window.document.querySelector("[data-capture-status]")?.textContent).toContain("Turn on Sync Data"));
       expect(clearGameRole).not.toHaveBeenCalled();
       await dom.window.fetch("https://zonai.skport.com/web/v1/game/endfield/team/user-game-data");
       await vi.waitFor(() => expect(dom.window.document.querySelector<HTMLButtonElement>("[data-capture-copy]")?.hidden).toBe(false));

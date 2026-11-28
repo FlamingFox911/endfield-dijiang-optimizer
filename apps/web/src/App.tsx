@@ -40,6 +40,7 @@ import {
   MAX_OPTIMIZATION_EFFORT,
   getScenarioSearchConfig,
   formatScorePoints,
+  formatOutputRateDelta,
   formatProjectedOutputChange,
   normalizeScenario,
 } from "@endfield/optimizer";
@@ -111,11 +112,40 @@ async function loadCatalogWithLiveRoster(): Promise<CatalogLoadResult> {
   };
 }
 
+type Notice = {
+  kind?: "catalog";
+  summary: string;
+  details?: string[];
+  tone?: "warning" | "error";
+};
+
+function MoreDetails({ children, label = "More details" }: { children: ReactNode; label?: string }) {
+  return (
+    <details className="moreDetails">
+      <summary>{label}</summary>
+      <div className="detailsBody">{children}</div>
+    </details>
+  );
+}
+
+function NoticeBanner({ notice }: { notice: Notice }) {
+  return (
+    <section className={`messageBar ${notice.tone ?? ""}`} aria-label={notice.summary}>
+      <p role={notice.tone === "error" ? "alert" : "status"}>{notice.summary}</p>
+      {notice.details && notice.details.length > 0 && (
+        <MoreDetails>
+          <ul>{[...new Set(notice.details)].map((detail) => <li key={detail}>{detail}</li>)}</ul>
+        </MoreDetails>
+      )}
+    </section>
+  );
+}
+
 function describeCatalogSync(
   catalog: GameCatalog,
   rosterUpdate: LiveRosterUpdateDocument,
   knownDraftOperatorIds: string[] = [],
-): string[] {
+): Notice[] {
   const storedValue = localStorage.getItem(CATALOG_SYNC_SEEN_KEY);
   let previousState: SeenCatalogSyncState | undefined;
   if (storedValue) {
@@ -154,24 +184,18 @@ function describeCatalogSync(
   const addedRecipeIds = previousState
     ? nextState.recipeIds.filter((recipeId) => !priorRecipeIds.has(recipeId))
     : [];
-  const messages: string[] = [];
-  if (addedOperatorIds.length > 0) {
-    const names = addedOperatorIds.map((operatorId) => (
-      catalog.operators.find((operator) => operator.id === operatorId)?.name ?? operatorId
-    ));
-    messages.push(`Catalog sync added ${names.length} operator${names.length === 1 ? "" : "s"}: ${names.join(", ")}.`);
-  }
-  if (addedRecipeIds.length > 0) {
-    const names = addedRecipeIds.map((recipeId) => (
-      catalog.recipes.find((recipe) => recipe.id === recipeId)?.name ?? recipeId
-    ));
-    messages.push(`Catalog sync added ${names.length} Growth Chamber resource${names.length === 1 ? "" : "s"}: ${names.join(", ")}.`);
-  }
-  if (messages.length === 0 && previousState) {
-    messages.push("Catalog sync applied updated operator or resource data.");
-  }
   localStorage.setItem(CATALOG_SYNC_SEEN_KEY, JSON.stringify(nextState));
-  return messages;
+  const additions = [
+    ...addedOperatorIds.map((id) => catalog.operators.find((operator) => operator.id === id)?.name ?? id),
+    ...addedRecipeIds.map((id) => catalog.recipes.find((recipe) => recipe.id === id)?.name ?? id),
+  ];
+  if (additions.length === 0) return [];
+
+  const labels = [
+    addedOperatorIds.length > 0 && `${addedOperatorIds.length} operator${addedOperatorIds.length === 1 ? "" : "s"}`,
+    addedRecipeIds.length > 0 && `${addedRecipeIds.length} Growth Chamber resource${addedRecipeIds.length === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return [{ kind: "catalog", summary: `Catalog updated with ${labels.join(" and ")}.`, details: additions }];
 }
 
 function readDraftOperatorIds(value: unknown): string[] {
@@ -199,7 +223,7 @@ function getFacilityMaxLevel(catalog: GameCatalog, facilityKind: GameCatalog["fa
     ?.levels.reduce((maxLevel, level) => Math.max(maxLevel, level.level), 0) ?? 0;
 }
 
-type AppTab = "roster" | "planner" | "results";
+type AppTab = "roster" | "planner" | "objectives" | "results";
 type RosterSortMode = "default" | "alphabetical" | "level" | "skill";
 type RosterOwnedFilter = "all" | "owned" | "unowned";
 type RosterFacilityFilter = "all" | GameCatalog["operators"][number]["baseSkills"][number]["facilityKind"];
@@ -399,14 +423,6 @@ function getRecommendationExtraNotes(
     }
     return true;
   });
-}
-
-function formatDurationMinutes(value: number | undefined): string {
-  return value == null ? "Duration not recorded" : `${(value / 60).toFixed(1)}h`;
-}
-
-function formatEstimatedDays(value: number | undefined): string {
-  return value == null ? "N/A" : `${value.toFixed(1)}d`;
 }
 
 function getInitials(name: string): string {
@@ -989,32 +1005,23 @@ function EmptyOperatorChip() {
       <div className="avatar avatarPlaceholder" aria-label="Unstaffed slot">
         <span aria-hidden="true">×</span>
       </div>
-      <div className="operatorChipCopy">
-        <strong>Unstaffed</strong>
-        <div className="operatorChipMeta">Open slot in this plan</div>
-      </div>
+      <div className="operatorChipCopy"><strong>Unstaffed</strong></div>
     </div>
   );
 }
 
-function summarizeHydration(
+function getImportDetails(
+  migration: ReturnType<typeof migrateScenario>,
   hydration: ReturnType<typeof hydrateScenarioForCatalog>,
-  includeAddedOperators = true,
 ): string[] {
-  if (!hydration.hydrated) {
-    return [];
-  }
-  const messages: string[] = [];
-  if (includeAddedOperators && hydration.stats.addedOperators > 0) {
-    messages.push(`Expanded the draft with ${hydration.stats.addedOperators} missing operator entr${hydration.stats.addedOperators === 1 ? "y" : "ies"} from the active catalog.`);
-  }
-  if (hydration.stats.addedBaseSkillStates > 0) {
-    messages.push(`Added ${hydration.stats.addedBaseSkillStates} missing Base Skill state${hydration.stats.addedBaseSkillStates === 1 ? "" : "s"} from the active catalog.`);
+  const details = migration.warnings.map((issue) => issue.message);
+  if (migration.changes.some((change) => change.path.startsWith("options.shiftRotation.schedules."))) {
+    details.unshift("Shift times were rounded to whole hours. Review fixed shifts in Dijiang.");
   }
   if (hydration.stats.preservedUnknownOperators > 0) {
-    messages.push(`Preserved ${hydration.stats.preservedUnknownOperators} roster entr${hydration.stats.preservedUnknownOperators === 1 ? "y" : "ies"} that are not in the active catalog.`);
+    details.push("Operators missing from the current catalog are still saved but cannot be assigned.");
   }
-  return messages;
+  return details;
 }
 
 function describeSkill(skill: GameCatalog["operators"][number]["baseSkills"][number]): string {
@@ -1100,18 +1107,18 @@ function formatElapsedTime(valueMs: number): string {
 function getUpgradeRankingModeSummary(mode: "balanced" | "roi" | "fastest"): string {
   switch (mode) {
     case "balanced":
-      return "For Recommend unlocks: sort by score gain first, then ROI, then estimated time.";
+      return "Ranks upgrades by benefit first, then by effort and estimated time.";
     case "roi":
-      return "For Recommend unlocks: sort by payoff per effort spent.";
+      return "Favors upgrades that give more benefit for the effort.";
     case "fastest":
-      return "For Recommend unlocks: sort by shortest estimated unlock time, then impact.";
+      return "Favors upgrades you can unlock sooner.";
   }
 }
 
 function getDemandProfileSummary(preset: DemandProfilePreset): string {
   switch (preset) {
     case "balanced":
-      return "General long-run value across all current output types.";
+      return "Consider all output types.";
     case "operator_exp":
       return "Favor Operator EXP rooms and operator-exp recipes.";
     case "weapon_exp":
@@ -1125,14 +1132,57 @@ function getDemandProfileSummary(preset: DemandProfilePreset): string {
     case "rare_mineral":
       return "Favor rare minerals such as Kalkonyx, Auronyx, Umbronyx, Igneosite, and Wulingstone.";
     case "reception":
-      return "Favor Reception Room support value and clue-driven utility.";
+      return "Favor clue collection in the Reception Room.";
     case "custom":
-      return "Use the sliders below to define your own objective mix.";
+      return "Use the sliders to set your priorities.";
   }
 }
 
 function formatWeight(value: number): string {
   return `${value.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1")}x`;
+}
+
+function WorkspaceDialog({ label, className = "", onDismiss, children }: {
+  label: string;
+  className?: string;
+  onDismiss?: () => void;
+  children: ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    const previousFocus = document.activeElement;
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      dialog.open = true;
+    }
+    dialog.querySelector<HTMLElement>("h2")?.focus();
+    return () => {
+      if (typeof dialog.close === "function") {
+        dialog.close();
+      }
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className={`modalCard ${className}`}
+      aria-label={label}
+      aria-modal="true"
+      onCancel={(event) => {
+        event.preventDefault();
+        onDismiss?.();
+      }}
+    >
+      {children}
+    </dialog>
+  );
 }
 
 function App() {
@@ -1146,7 +1196,7 @@ function App() {
   const [rosterSort, setRosterSort] = useState<RosterSortMode>("default");
   const [rosterOwnedFilter, setRosterOwnedFilter] = useState<RosterOwnedFilter>("all");
   const [rosterFacilityFilter, setRosterFacilityFilter] = useState<RosterFacilityFilter>("all");
-  const [messages, setMessages] = useState<string[]>([]);
+  const [notices, setNotices] = useState<Notice[]>([]);
   const [pendingRunConfirmation, setPendingRunConfirmation] = useState<PendingRunConfirmation | null>(null);
   const [optimizationRun, setOptimizationRun] = useState<OptimizationRunState | null>(null);
   const [recommendationRun, setRecommendationRun] = useState<RecommendationRunState | null>(null);
@@ -1159,7 +1209,7 @@ function App() {
   const [skportImportPreview, setSkportImportPreview] = useState<SkportRosterImportPreview | null>(null);
   const [skportImportFileName, setSkportImportFileName] = useState<string | null>(null);
   const [skportImportText, setSkportImportText] = useState("");
-  const [skportImportError, setSkportImportError] = useState<string | null>(null);
+  const [skportImportError, setSkportImportError] = useState<Notice | null>(null);
   const [skportBookmarkletCopied, setSkportBookmarkletCopied] = useState(false);
   const skportBookmarkletLinkRef = useRef<HTMLAnchorElement>(null);
   const workerRef = useRef<Worker | null>(null);
@@ -1202,7 +1252,7 @@ function App() {
           const loadedScenario = withExactSearch(starterScenario);
           setScenario(loadedScenario);
           saveScenarioDraft(loadedScenario);
-          setMessages(rosterMessages);
+          setNotices(rosterMessages);
           return;
         }
 
@@ -1212,17 +1262,18 @@ function App() {
         const loadedScenario = withExactSearch(hydration.scenario);
         setScenario(loadedScenario);
         saveScenarioDraft(loadedScenario);
-        setMessages([
+        const details = getImportDetails(migration, hydration);
+        setNotices([
           ...rosterMessages,
-          ...(migration.migrated ? [`Loaded local draft and migrated it from format ${migration.fromFormatVersion} to ${migration.toFormatVersion}.`] : []),
-          ...(migration.changes.some((change) => change.path.startsWith("options.shiftRotation.schedules."))
-            ? ["Rounded saved shift times to whole-hour schedules. Check them under Plan base before using fixed times."] : []),
-          ...summarizeHydration(hydration, false),
-          ...migration.warnings.map((issue) => issue.message),
+          ...(details.length ? [{ summary: "Review changes to your saved plan.", details }] : []),
         ]);
       } catch (error) {
         if (!cancelled) {
-          setMessages([error instanceof Error ? error.message : "Failed to load the bundled catalog or local draft."]);
+          setNotices([{
+            summary: "Reload the page to try opening the planner again.",
+            tone: "error",
+            details: error instanceof Error ? [error.message] : undefined,
+          }]);
         }
       } finally {
         if (!cancelled) {
@@ -1260,10 +1311,7 @@ function App() {
           nextUpdate,
         );
         if (syncMessages.length > 0) {
-          setMessages((current) => [
-            ...syncMessages,
-            ...current,
-          ]);
+          setNotices((current) => [...syncMessages, ...current.filter((notice) => notice.kind !== "catalog")]);
         }
       } catch {
         // The bundled catalog remains usable while the generated update is unavailable.
@@ -1313,7 +1361,6 @@ function App() {
     }
 
     setScenario(withExactSearch(hydration.scenario));
-    setMessages((current) => [...summarizeHydration(hydration, false), ...current]);
   }, [catalog, scenario]);
 
   useEffect(() => {
@@ -1407,7 +1454,14 @@ function App() {
   }, [defaultSortedOperators, deferredSearch, rosterById, rosterSort, rosterOwnedFilter, rosterFacilityFilter]);
 
   if (loading || !catalog || !scenario) {
-    return <main className="shell"><p className="status">Loading catalog and checking for roster updates...</p></main>;
+    return (
+      <main className="shell startup">
+        <h1>{loading ? "Loading optimizer" : "Could not open the planner"}</h1>
+        {loading
+          ? <p className="status" role="status">Loading your planner...</p>
+          : notices.map((notice) => <NoticeBanner key={notice.summary} notice={notice} />)}
+      </main>
+    );
   }
 
   const validation = validateScenarioAgainstCatalog(catalog, scenario);
@@ -1448,11 +1502,12 @@ function App() {
     ? Object.entries(result.projectedOutputs).filter(([, value]) => value > 0)
     : [];
   const recommendationEntries = recommendations?.recommendations ?? [];
+  const recommendationWarnings = recommendations?.warnings ?? [];
   const optimizationSearchWarning = result?.warnings.find((warning) => warning.startsWith("Optimization search stopped"));
-  const secondaryResultWarnings = result?.warnings.filter((warning) => warning !== optimizationSearchWarning) ?? [];
+  const searchCaveat = optimizationSearchWarning ? "The search stopped early. This is the best plan found so far."
+    : result?.search && !result.search.complete ? "This is the best plan found. A better plan may be possible." : null;
   const selectedOperator = selectedOperatorId ? operatorsById.get(selectedOperatorId) : defaultSortedOperators[0];
   const selectedOwnedState = selectedOperator ? rosterById.get(selectedOperator.id) : undefined;
-  const completedResultsCount = (result ? 1 : 0) + (recommendations ? 1 : 0);
   const demandProfile = scenario.options.demandProfile ?? createDefaultDemandProfile();
   const validationErrors = validation.issues.filter((issue) => issue.severity === "error");
   const validationWarnings = validation.issues.filter((issue) => issue.severity === "warning");
@@ -1495,10 +1550,10 @@ function App() {
       const roomLabel = roomLabelById.get(roomId) ?? "Manufacturing room";
       const room = scenario.facilities.manufacturingCabins.find((entry) => entry.id === roomId);
       if (field === "enabled") {
-        return `${roomLabel} is saved for later and will stay inactive until your Control Nexus unlocks it.`;
+        return `${roomLabel} is locked. Your settings are saved for later.`;
       }
       if (field === "level") {
-        return `${roomLabel} is set to level ${room?.level ?? "?"}, but your current base only supports level ${manufacturingLevelCap}. Optimize will use level ${manufacturingLevelCap} for now.`;
+        return `${roomLabel} will run at level ${manufacturingLevelCap}, your current limit.`;
       }
       const recipe = room?.fixedRecipeId ? recipesById.get(room.fixedRecipeId) : undefined;
       if (issue.code === "recipe_level_too_high") {
@@ -1516,10 +1571,10 @@ function App() {
       const roomLabel = roomLabelById.get(roomId) ?? "Growth Chamber";
       const room = scenario.facilities.growthChambers.find((entry) => entry.id === roomId);
       if (field === "enabled") {
-        return `${roomLabel} is saved for later and will stay inactive until your Control Nexus unlocks it.`;
+        return `${roomLabel} is locked. Your settings are saved for later.`;
       }
       if (field === "level") {
-        return `${roomLabel} is set to level ${room?.level ?? "?"}, but your current base only supports level ${growthLevelCap}. Optimize will use level ${growthLevelCap} for now.`;
+        return `${roomLabel} will run at level ${growthLevelCap}, your current limit.`;
       }
     }
 
@@ -1546,10 +1601,10 @@ function App() {
     }
 
     if (issue.path === "facilities.receptionRoom.enabled") {
-      return "Reception Room is saved for later and will stay inactive until your Control Nexus unlocks it.";
+      return "Reception Room is locked. Your settings are saved for later.";
     }
     if (issue.path === "facilities.receptionRoom.level") {
-      return `Reception Room is set above your current base cap. Optimize will use level ${receptionLevelCap} for now.`;
+      return `Reception Room will run at level ${receptionLevelCap}, your current limit.`;
     }
 
     const hardAssignmentMatch = issue.path.match(/^facilities\.hardAssignments\.([^.]+)$/);
@@ -1577,7 +1632,7 @@ function App() {
       .replace(/Manufacturing cabin/gi, "Manufacturing Cabin")
       .replace(/Growth chamber/gi, "Growth Chamber")
       .replace(/Reception room/gi, "Reception Room")
-      .replace(/Control Nexus/gi, "Control Nexus");
+      ;
   };
 
   const focusValidationIssueTarget = (issue: ValidationIssue) => {
@@ -1600,7 +1655,7 @@ function App() {
       }
 
       if (typeof (element as HTMLElement).scrollIntoView === "function") {
-        (element as HTMLElement).scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+        (element as HTMLElement).scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "instant" : "smooth", block: "center", inline: "nearest" });
       }
       if ("focus" in element) {
         (element as HTMLElement).focus({ preventScroll: true });
@@ -1615,7 +1670,7 @@ function App() {
       }, 1600);
     };
 
-    scrollToTarget(8);
+    requestAnimationFrame(() => scrollToTarget(8));
   };
 
   const renderValidationIssueList = (
@@ -1642,7 +1697,7 @@ function App() {
             }}
           >
             <span className="issueLinkText">{label}</span>
-            <span className="issueLinkMeta">Open field</span>
+            <span className="issueLinkMeta">Review setting</span>
           </a>
         ) : (
           <div key={key} className="issueLink issueLinkStatic">
@@ -1726,7 +1781,7 @@ function App() {
       },
     } : current);
     setRecommendations(completedResult);
-    setMessages([]);
+    setNotices([]);
     setActiveTab("results");
   };
 
@@ -1734,6 +1789,7 @@ function App() {
     setOptimizationRun(null);
     setRecommendationRun(null);
     setActiveTab("results");
+    requestAnimationFrame(() => document.getElementById("results-heading")?.focus());
   };
 
   const launchOptimization = () => {
@@ -1790,7 +1846,6 @@ function App() {
             bestScore: message.result.totalScore,
           },
         } : current);
-        setMessages(message.result.warnings);
         setResult(message.result);
         setActiveTab("results");
         return;
@@ -1813,14 +1868,14 @@ function App() {
         stopActiveWorker();
         setOptimizationRun(null);
         setRecommendationRun(null);
-        setMessages([runKind === "recommendations" ? "Recommendations canceled." : "Optimization canceled."]);
+        setNotices([{ summary: runKind === "recommendations" ? "Recommendations canceled." : "Optimization canceled." }]);
         return;
       }
 
       stopActiveWorker();
       setOptimizationRun(null);
       setRecommendationRun(null);
-      setMessages(["message" in message ? message.message : "Optimization failed."]);
+      setNotices([{ summary: "Could not finish optimization. Try again.", tone: "error", details: "message" in message ? [message.message] : undefined }]);
     };
 
     worker.postMessage({ type: "start-optimization", runId, catalog, scenario, searchConfig });
@@ -1837,7 +1892,7 @@ function App() {
     stopActiveWorker();
     setOptimizationRun(null);
     setRecommendationRun(null);
-    setMessages([runKind === "recommendations" ? "Recommendations canceled." : "Optimization canceled."]);
+    setNotices([{ summary: runKind === "recommendations" ? "Recommendations canceled." : "Optimization canceled." }]);
   };
 
   const launchRecommendations = () => {
@@ -1884,7 +1939,7 @@ function App() {
       if (message.type === "canceled") {
         stopActiveWorker();
         setRecommendationRun(null);
-        setMessages(["Recommendations canceled."]);
+        setNotices([{ summary: "Recommendations canceled." }]);
         return;
       }
 
@@ -1894,7 +1949,7 @@ function App() {
 
       stopActiveWorker();
       setRecommendationRun(null);
-      setMessages(["message" in message ? message.message : "Recommendations failed."]);
+      setNotices([{ summary: "Could not finish recommendations. Try again.", tone: "error", details: "message" in message ? [message.message] : undefined }]);
     };
 
     worker.postMessage({ type: "start-recommendations", runId, catalog, scenario });
@@ -1906,7 +1961,7 @@ function App() {
     const warningIssues = nextValidation.issues.filter((issue) => issue.severity === "warning");
 
     if (blockingIssues.length > 0) {
-      setMessages([]);
+      setNotices([]);
       setPendingRunConfirmation(null);
       return;
     }
@@ -1979,7 +2034,7 @@ function App() {
       setSkportImportError(null);
     } catch {
       setSkportBookmarkletCopied(false);
-      setSkportImportError("The browser could not copy the bookmarklet. Drag the capture helper to your bookmarks bar instead.");
+      setSkportImportError({ summary: "Could not copy the helper. Drag it to your bookmarks bar.", tone: "error" });
     }
   };
 
@@ -2002,7 +2057,11 @@ function App() {
       }
       setSkportImportPreview(parseSkportRosterImportText(await file.text(), catalog));
     } catch (error) {
-      setSkportImportError(error instanceof Error ? error.message : "Failed to read the SKPort roster capture.");
+      setSkportImportError({
+        summary: "Could not open the SKPort capture. Choose a SKPort JSON or HAR file.",
+        details: error instanceof Error ? [error.message] : undefined,
+        tone: "error",
+      });
     }
   };
 
@@ -2022,7 +2081,11 @@ function App() {
       setSkportImportPreview(preview);
       return preview;
     } catch (error) {
-      setSkportImportError(error instanceof Error ? error.message : "Failed to read the pasted SKPort roster capture.");
+      setSkportImportError({
+        summary: "Could not read the capture. Copy the import data from SKPort and paste it again.",
+        details: error instanceof Error ? [error.message] : undefined,
+        tone: "error",
+      });
       return null;
     }
   };
@@ -2037,10 +2100,13 @@ function App() {
     }
     const imported = applySkportRosterImport(scenario, preview);
     setScenario(withExactSearch(imported.scenario));
-    setMessages([
-      `Imported ${imported.updatedOperatorCount} matched operator${imported.updatedOperatorCount === 1 ? "" : "s"} from SKPort${imported.clearedOperatorCount > 0 ? ` and marked ${imported.clearedOperatorCount} absent operator${imported.clearedOperatorCount === 1 ? "" : "s"} unowned` : ""}.`,
-      ...imported.warnings,
-    ]);
+    setNotices([{
+      summary: `Imported ${imported.updatedOperatorCount} operator${imported.updatedOperatorCount === 1 ? "" : "s"} from SKPort.`,
+      details: [
+        ...(imported.clearedOperatorCount > 0 ? [`${imported.clearedOperatorCount} missing from the capture were marked unowned.`] : []),
+        ...imported.warnings,
+      ],
+    }]);
     closeSkportImport();
     setActiveTab("roster");
   };
@@ -2052,10 +2118,12 @@ function App() {
     }
     try {
       if (!isLikelyJsonFile(file)) {
-        throw new Error("Import requires a JSON file.");
+        setNotices([{ summary: "Choose a scenario JSON file.", tone: "error" }]);
+        return;
       }
       if (file.size > MAX_IMPORT_FILE_BYTES) {
-        throw new Error(`Import file is too large. Keep scenario files at or below ${Math.floor(MAX_IMPORT_FILE_BYTES / 1000)} KB.`);
+        setNotices([{ summary: `Choose a scenario file up to ${Math.floor(MAX_IMPORT_FILE_BYTES / 1000)} KB.`, tone: "error" }]);
+        return;
       }
 
       const migration = migrateScenario(JSON.parse(await file.text()));
@@ -2068,445 +2136,262 @@ function App() {
         throw new Error(importedValidation.issues.map((issue) => issue.message).join(" "));
       }
       setScenario(withExactSearch(hydration.scenario));
-      setMessages([
-        migration.migrated ? `Imported scenario and migrated it from format ${migration.fromFormatVersion} to ${migration.toFormatVersion}.` : "Imported scenario.",
-        ...(migration.changes.some((change) => change.path.startsWith("options.shiftRotation.schedules."))
-          ? ["Rounded saved shift times to whole-hour schedules. Check them under Plan base before using fixed times."] : []),
-        ...summarizeHydration(hydration),
-        ...migration.warnings.map((issue) => issue.message),
-      ]);
+      setNotices([{ summary: "Imported scenario.", details: getImportDetails(migration, hydration) }]);
     } catch (error) {
-      setMessages([error instanceof Error ? error.message : "Failed to import scenario JSON."]);
+      setNotices([{
+        summary: "Could not import this scenario. Check the file and try again.",
+        tone: "error",
+        details: error instanceof Error ? [error.message] : undefined,
+      }]);
     } finally {
       event.target.value = "";
     }
   };
 
-  const tabOptions: Array<{ id: AppTab; label: string; detail: string }> = [
-    { id: "roster", label: "Edit roster", detail: `${ownedOperators.length} owned` },
-    { id: "planner", label: "Plan base", detail: `${roomOptions.length} rooms` },
-    { id: "results", label: "View results", detail: completedResultsCount > 0 ? `${completedResultsCount} pane${completedResultsCount === 1 ? "" : "s"} ready` : "Waiting to run" },
+  const tabs: { id: AppTab; label: string }[] = [
+    { id: "roster", label: "Roster" },
+    { id: "planner", label: "Dijiang" },
+    { id: "objectives", label: "Objectives" },
+    { id: "results", label: "Results" },
   ];
+  const runInProgress = optimizationRun != null || recommendationRun != null;
 
   return (
-    <main className="shell">
-      <header className="hero">
-        <div className="heroCopy">
-          <p className="eyebrow">Local-first optimizer</p>
+    <div className="shell appShell">
+      <header className="appHeader">
+        <div className="appIdentity">
           <h1>Endfield Dijiang Optimizer</h1>
-          <p className="lede">Configure your roster and Dijiang facilities to find the strongest operator assignments and upgrade priorities.</p>
-          <div className="heroStats">
-            <article><span>Catalog sync</span><strong>{rosterUpdate ? formatLocalIsoDate(rosterUpdate.sourceUpdatedAt ?? rosterUpdate.generatedAt) : "Bundled"}</strong></article>
-            <article><span>Game version</span><strong>{rosterUpdate?.gameVersion ?? catalog.manifest.gameVersion}</strong></article>
-            <article><span>Operators</span><strong>{catalog.operators.length}</strong></article>
-            <article><span>Roster import</span><strong>{scenario.rosterImport ? formatLocalIsoDate(scenario.rosterImport.importedAt) : "Manual"}</strong></article>
-            <article>
-              <span className="labelWithHelp">
-                <span>Owned operators</span>
-                <HelpPopover
-                  label="?"
-                  assistiveLabel={`${ownedOperators.length} operators are marked as owned and eligible for assignment recommendations.`}
-                  content={"Number of roster entries currently marked as owned.\n\nOnly owned operators are eligible for room assignments and unlock recommendations.\nUnowned operators can still have level, promotion, and Base Skill settings prefilled before you toggle them on."}
-                />
-              </span>
-              <strong>{ownedOperators.length}</strong>
-            </article>
-            <article><span>Recipes</span><strong>{catalog.recipes.length}</strong></article>
+          <div className="catalogStatus">
+            <span><span>Game version</span> <strong>{rosterUpdate?.gameVersion ?? catalog.manifest.gameVersion}</strong></span>
+            <span><span>Catalog</span> <strong>{rosterUpdate ? `Live \u00b7 ${formatLocalIsoDate(rosterUpdate.sourceUpdatedAt ?? rosterUpdate.generatedAt)}` : "Bundled"}</strong></span>
           </div>
         </div>
+        <div className="runActions">
+          <button type="button" onClick={() => requestRun("optimization")} disabled={runInProgress}>Optimize</button>
+          <button type="button" className="secondary" onClick={() => requestRun("recommendations")} disabled={runInProgress}>Recommend unlocks</button>
+        </div>
+        <details className="scenarioMenu">
+          <summary>Scenario</summary>
+          <div className="scenarioActions">
+            <label className="secondary upload">Import JSON<input type="file" accept="application/json,.json" onChange={importScenario} /></label>
+            <button type="button" className="secondary" onClick={exportScenario}>Export JSON</button>
+          </div>
+        </details>
       </header>
 
-      <section className="toolbar">
-        <div className="toolbarGrid">
-          <label className="pill toolbarField toolbarFieldDemand">
-            <span className="labelWithHelp">
-              <span>Demand profile</span>
-              <HelpPopover
-                label="?"
-                assistiveLabel={`Controls which long-run outputs the score model favors. Current mode: ${formatLabel(demandProfile.preset)}.`}
-                content={"Controls which long-run outputs the score model favors.\n\nBalanced keeps a general objective.\nOther presets favor a specific output family.\nCustom unlocks direct per-output weight sliders.\n\nThis changes score weighting only. Projected outputs remain raw units per hour."}
-              />
-            </span>
-            <select value={demandProfile.preset} onChange={(event) => setDemandPreset(event.target.value as DemandProfilePreset)}>
-              {DEMAND_PROFILE_PRESETS.map((preset) => <option key={preset} value={preset}>{formatLabel(preset)}</option>)}
-            </select>
-            <small>{getDemandProfileSummary(demandProfile.preset)}</small>
-          </label>
-          <label className="pill toolbarField toolbarFieldRanking">
-            <span className="labelWithHelp">
-              <span>Recommend Unlocks Ranking</span>
-              <HelpPopover
-                label="?"
-                assistiveLabel={`Controls how Recommend unlocks sorts results. Balanced ranks by score gain first, then ROI, then estimated time. ROI ranks by payoff per effort. Fastest ranks by estimated unlock time first. Current mode: ${formatLabel(scenario.options.upgradeRankingMode ?? "balanced")}.`}
-                content={`Controls how Recommend unlocks sorts results.\n\nBalanced: highest score gain first, then ROI, then estimated time.\nROI: best payoff per effort.\nFastest: quickest estimated unlock first, then impact.`}
-              />
-            </span>
-            <select
-              value={scenario.options.upgradeRankingMode ?? "balanced"}
-              onChange={(event) => updateScenario((current) => ({
-                ...current,
-                options: {
-                  ...current.options,
-                  upgradeRankingMode: event.target.value as "fastest" | "roi" | "balanced",
-                },
-              }))}
-            >
-              <option value="balanced">Balanced</option>
-              <option value="roi">ROI</option>
-              <option value="fastest">Fastest</option>
-            </select>
-            <small>{getUpgradeRankingModeSummary(scenario.options.upgradeRankingMode ?? "balanced")}</small>
-          </label>
-          <label className="pill compact toolbarField toolbarFieldPriorityRecipe">
-            <span className="labelWithHelp">
-              <span>Priority recipe</span>
-              <HelpPopover
-                label="?"
-                assistiveLabel={`Boost one exact recipe when you care about a specific material. Current recipe: ${demandProfile.priorityRecipeId ? (catalog.recipes.find((recipe) => recipe.id === demandProfile.priorityRecipeId)?.name ?? demandProfile.priorityRecipeId) : "None"}.`}
-                content={"Boost one exact recipe when you care about a specific material.\n\nExamples: Kalkonyx, Bloodcap, Advanced Combat Record, or Arms INSP Set.\n\nThis changes score weighting only. It does not force a recipe plan or alter raw projected output rates."}
-              />
-            </span>
-            <select
-              value={demandProfile.priorityRecipeId ?? ""}
-              onChange={(event) => setPriorityRecipeId(event.target.value)}
-            >
-              <option value="">None</option>
-              {priorityRecipeOptions.map((recipe) => (
-                <option key={recipe.id} value={recipe.id}>
-                  {recipe.name} ({formatLabel(recipe.productKind)})
-                </option>
-              ))}
-            </select>
-            <small>Boost a single exact recipe on top of the broader demand profile.</small>
-          </label>
-          <label className="toggle toolbarField toolbarFieldOverlay">
-            <input
-              type="checkbox"
-              checked={scenario.options.maxFacilities}
-              onChange={(event) => updateScenario((current) => ({
-                ...current,
-                options: {
-                  ...current.options,
-                  maxFacilities: event.target.checked,
-                },
-              }))}
-            />
-            <span className="labelWithHelp">
-              <span>Max facilities overlay</span>
-              <HelpPopover
-                label="?"
-                assistiveLabel="When enabled, optimization assumes a fully built base overlay: Control Nexus level 5, all manufacturing and growth rooms enabled at level 3, and a level 3 reception room added or enabled. This affects optimization and recommend unlocks inputs, but does not rewrite the planner form."
-                content={"When enabled, optimization assumes a fully built base overlay.\n\nControl Nexus is treated as level 5.\nAll manufacturing and growth rooms are treated as enabled at level 3.\nA level 3 reception room is added or enabled.\n\nThis affects Optimize and Recommend unlocks inputs, but does not rewrite the planner form."}
-              />
-            </span>
-          </label>
-          <label className="toggle toolbarField toolbarFieldOverlay">
-            <input type="checkbox" checked={scenario.options.shiftRotation?.enabled ?? false}
-              onChange={(event) => updateScenario((current) => ({ ...current,
-                options: { ...current.options, shiftRotation: { ...current.options.shiftRotation, enabled: event.target.checked } },
-              }))} />
-            <span>Cabin shift rotation (A/B)</span>
-          </label>
-          <label className="toggle toolbarField toolbarFieldOverlay">
-            <input type="checkbox" checked={scenario.options.useTransmutation ?? false}
-              onChange={(event) => updateScenario((current) => ({
-                ...current,
-                options: { ...current.options, useTransmutation: event.target.checked },
-              }))} />
-            <span className="labelWithHelp">
-              <span>Use Transmute for unlocks</span>
-              <HelpPopover
-                label="?"
-                assistiveLabel="Transmute requirements and effects"
-                content="Enable once you have unlocked Transmute in Arrival at Wuling. Recommend unlocks can use one higher-tier material to make two lower-tier materials at the base yield."
-              />
-            </span>
-          </label>
-        </div>
-        <div className="toolbarActions">
-          <button onClick={() => requestRun("optimization")} disabled={optimizationRun != null || recommendationRun != null}>Optimize</button>
-          <button className="secondary" onClick={() => requestRun("recommendations")} disabled={optimizationRun != null || recommendationRun != null}>Recommend unlocks</button>
-          <button className="secondary" onClick={exportScenario}>Export JSON</button>
-          <label className="secondary upload">Import JSON<input type="file" accept="application/json" onChange={importScenario} /></label>
-          <button className="secondary" type="button" onClick={openSkportImport}>Sync SKPort roster</button>
-        </div>
-      </section>
-
-      {demandProfile.preset === "custom" && (
-        <section className="objectivePanel">
-          <div className="panelHeader panelHeaderWide">
-            <div>
-              <p className="eyebrow">Objective</p>
-              <h2>Custom demand weights</h2>
-            </div>
-            <span className="miniStat">{DEMAND_WEIGHT_ORDER.length + 1} sliders</span>
-          </div>
-          <div className="objectiveGrid">
-            {DEMAND_WEIGHT_ORDER.map((productKind) => (
-              <label className="pill rangePill objectiveWeightField" key={productKind}>
-                <span>{formatLabel(productKind)}</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={4}
-                  step={0.25}
-                  value={demandProfile.productWeights[productKind]}
-                  onChange={(event) => setDemandWeight(productKind, Number(event.target.value))}
-                />
-                <strong>{formatWeight(demandProfile.productWeights[productKind])}</strong>
-                <small>Score weight only. Raw output rates stay unchanged.</small>
-              </label>
-            ))}
-            <label className="pill rangePill objectiveWeightField">
-              <span>Reception utility</span>
-              <input
-                type="range"
-                min={0}
-                max={4}
-                step={0.25}
-                value={demandProfile.receptionWeight}
-                onChange={(event) => setReceptionDemandWeight(Number(event.target.value))}
-              />
-              <strong>{formatWeight(demandProfile.receptionWeight)}</strong>
-              <small>Applies to clue-collection support scoring, not exact clue-state simulation.</small>
-            </label>
-          </div>
-        </section>
-      )}
-
       {optimizationRun && (
-        <section className="modalBackdrop">
-          <div className="modalCard" role="dialog" aria-modal="true" aria-label="Optimization progress">
-            <div className="panelHeader">
-              <div>
-                <p className="eyebrow">Optimization progress</p>
-                <h2>Best assignment</h2>
-              </div>
-              <span className="miniStat">{formatElapsedTime(elapsedMs)}</span>
-            </div>
+        <WorkspaceDialog label="Optimization progress" onDismiss={optimizationRun.completedAt == null ? cancelOptimization : undefined}>
+          <h2 tabIndex={-1}>Finding assignments</h2>
+          <div className="runStatus">
+            {optimizationRun.completedAt == null && <span className="runSpinner" role="progressbar" aria-label="Optimization in progress" />}
             <p className="status" role="status">{optimizationRun.completedAt != null
-              ? "Optimization complete. Your results are ready."
-              : optimizationRun.progress.phase}</p>
+              ? "Your assignment plan is ready."
+              : "Comparing teams for your rooms."}</p>
+          </div>
+          <MoreDetails>
+            <p>Time elapsed: <strong>{formatElapsedTime(elapsedMs)}</strong></p>
             <div className="heroMetaGrid modalStats">
               <div><span>{scenario.options.shiftRotation?.enabled && scenario.options.shiftRotation.scheduleMode !== "fixed" ? "Plans evaluated" : "Allocation states checked"}</span><strong>{optimizationRun.progress.visitedNodes.toLocaleString()}</strong></div>
               <div><span>{hasActiveWorkTimeGoals ? "Production score (pts)" : "Best score (pts)"}</span><strong>{formatScorePoints(optimizationRun.progress.bestScore)}</strong></div>
             </div>
-            {optimizationRun.completedAt == null && <p className="status">{scenario.options.shiftRotation?.enabled && scenario.options.shiftRotation.scheduleMode !== "fixed"
-              ? "Comparing teams and daily schedules for your roster, rooms, and priorities."
-              : "Searching for the optimal assignment for your roster, rooms, and priorities."}</p>}
-            {optimizationRun.completedAt != null
-              ? <button type="button" onClick={viewCompletedResults}>View results</button>
-              : <button type="button" onClick={cancelOptimization}>Cancel</button>}
-          </div>
-        </section>
+          </MoreDetails>
+          {optimizationRun.completedAt != null
+            ? <button type="button" onClick={viewCompletedResults}>View results</button>
+            : <button type="button" onClick={cancelOptimization}>Cancel</button>}
+        </WorkspaceDialog>
       )}
 
       {recommendationRun && (
-        <section className="modalBackdrop">
-          <div className="modalCard recommendationProgress" role="dialog" aria-modal="true" aria-label="Recommendation progress">
-            <div className="panelHeader">
-              <div>
-                <p className="eyebrow">Recommendation progress</p>
-                <h2>Unlock ranking</h2>
-              </div>
-              <span className="miniStat">{formatElapsedTime(elapsedMs)}</span>
-            </div>
+        <WorkspaceDialog label="Recommendation progress" className="recommendationProgress" onDismiss={recommendationRun.completedAt == null ? cancelOptimization : undefined}>
+          <h2 tabIndex={-1}>Checking upgrades</h2>
+          <div className="runStatus">
+            {recommendationRun.completedAt == null && <span className="runSpinner" role="progressbar" aria-label="Recommendations in progress" />}
             <p className="status" role="status">{recommendationRun.completedAt != null
-              ? "Recommendations complete. Your results are ready."
-              : recommendationRun.progress.phase}</p>
+              ? "Your upgrade recommendations are ready."
+              : "Comparing upgrades with your current plan."}</p>
+          </div>
+          <MoreDetails>
+            <p>Time elapsed: <strong>{formatElapsedTime(elapsedMs)}</strong></p>
             <div className="heroMetaGrid modalStats">
               <div><span>Candidates</span><strong>{recommendationRun.progress.completedCandidates} / {recommendationRun.progress.totalCandidates}</strong></div>
               <div><span>Baseline score (pts)</span><strong>{formatScorePoints(recommendationRun.progress.baselineScore)}</strong></div>
               <div><span>Best score gain (pts)</span><strong>{formatScorePoints(recommendationRun.progress.bestScoreDelta, true)}</strong></div>
             </div>
-            {recommendationRun.completedAt != null
-              ? <button type="button" onClick={viewCompletedResults}>View results</button>
-              : <button type="button" onClick={cancelOptimization}>Cancel</button>}
-          </div>
-        </section>
+          </MoreDetails>
+          {recommendationRun.completedAt != null
+            ? <button type="button" onClick={viewCompletedResults}>View results</button>
+            : <button type="button" onClick={cancelOptimization}>Cancel</button>}
+        </WorkspaceDialog>
       )}
 
       {pendingRunConfirmation && (
-        <section className="modalBackdrop">
-          <div className="modalCard" role="dialog" aria-modal="true" aria-label="Proceed with warnings">
-            <div className="panelHeader">
-              <div>
-                <p className="eyebrow">Run check</p>
-                <h2>Proceed with warnings?</h2>
-              </div>
-              <span className="miniStat">{pendingRunConfirmation.issues.length} warning{pendingRunConfirmation.issues.length === 1 ? "" : "s"}</span>
-            </div>
-            <p className="status">
-              {pendingRunConfirmation.kind === "optimization"
-                ? "Optimization can continue, but some saved settings do not match the current base state."
-                : "Recommendations can continue, but some saved settings do not match the current base state."}
-            </p>
-            <div className="messageBar warning runConfirmationList">
-              {renderValidationIssueList(pendingRunConfirmation.issues, "warning", { dismissPendingRunConfirmation: true })}
-            </div>
-            <div className="toolbarActions">
-              <button type="button" onClick={confirmPendingRun}>Proceed</button>
-              <button type="button" className="secondary" onClick={() => setPendingRunConfirmation(null)}>Cancel</button>
-            </div>
+        <WorkspaceDialog label="Proceed with warnings" onDismiss={() => setPendingRunConfirmation(null)}>
+          <h2 tabIndex={-1}>Proceed with warnings?</h2>
+          <p className="status">Some settings will be skipped or adjusted for this run.</p>
+          <div className="runConfirmationList">
+            {renderValidationIssueList(pendingRunConfirmation.issues, "warning", { dismissPendingRunConfirmation: true })}
           </div>
-        </section>
+          <div className="toolbarActions">
+            <button type="button" onClick={confirmPendingRun}>Proceed</button>
+            <button type="button" className="secondary" onClick={() => setPendingRunConfirmation(null)}>Cancel</button>
+          </div>
+        </WorkspaceDialog>
       )}
 
       {skportImportOpen && (
-        <section className="modalBackdrop">
-          <div className="modalCard syncModal" role="dialog" aria-modal="true" aria-label="Sync SKPort roster">
-            <div className="panelHeader panelHeaderWide">
-              <div>
-                <p className="eyebrow">Optional one-time import</p>
-                <h2>Sync SKPort roster</h2>
-              </div>
-              <span className="miniStat">Local processing</span>
+        <WorkspaceDialog label="Sync SKPort roster" className="syncModal" onDismiss={closeSkportImport}>
+          <h2 tabIndex={-1}>Sync SKPort roster</h2>
+          <div className="syncWarning">
+            <strong>Back up your plan before importing.</strong>
+            <p>A complete capture replaces ownership, levels, promotions, and loadouts. Missing operators are marked unowned. Base Skills and materials update when available.</p>
+            <p>HAR files may contain account tokens. Keep them private and delete them after use.</p>
+          </div>
+          <ol className="syncInstructions">
+            <li>Save the capture helper to your bookmarks.</li>
+            <li>Open <strong>Team Picks</strong> on <a href="https://www.skport.com/game/endfield" target="_blank" rel="noreferrer">SKPort</a>, enable <strong>Sync Data</strong>, and run the helper.</li>
+            <li>Select <strong>Copy import data</strong> and paste it below.</li>
+          </ol>
+          <div className="bookmarkletSetup">
+            <div>
+              <strong>SKPort roster capture</strong>
+              <p>Drag it to your bookmarks bar or copy its address into a bookmark.</p>
             </div>
-            <div className="syncWarning">
-              <strong>Back up your current scenario first.</strong>
-              <p>This unofficial third-party use is at your own volition. Applying a complete capture replaces saved ownership, operator levels, promotions, and equipped loadout snapshots, plus Base Skill unlocks and materials when the calculator reports them. Use Export JSON before continuing.</p>
-              <p>HAR files can contain sensitive session tokens even though this importer ignores them. Keep the capture private and delete it when you no longer need it.</p>
-            </div>
-            <p className="status">
-              The capture helper uses SKPort's loaded request client to capture the roster, loadouts, and calculator materials and Base Skill unlocks when available. It does not read or save request headers, cookies, passwords, or account tokens.
-            </p>
-            <ol className="syncInstructions">
-              <li>Drag the capture helper below to your browser's bookmarks bar once. Copying its address into a new bookmark also works.</li>
-              <li>On the <a href="https://www.skport.com/game/endfield" target="_blank" rel="noreferrer">official SKPort Endfield page</a>, open <strong>Team Picks</strong> from the yellow Game Tools panel.</li>
-              <li>On Team Picks, activate the saved bookmarklet. If <strong>Sync Data</strong> is off, approve or enable it; if capture does not begin while it is on, toggle it off and on once.</li>
-              <li>Wait while the helper captures every owned operator, then click <strong>Copy import data</strong>. Return here, paste it below, check the confirmation box, and apply the import. You can preview it first if desired. JSON download remains available as a fallback.</li>
-            </ol>
-            <div className="bookmarkletSetup">
-              <div>
-                <strong>SKPort roster capture</strong>
-                <p>Drag this link to the bookmarks bar; clicking it inside the optimizer does nothing.</p>
-              </div>
-              <a
-                ref={skportBookmarkletLinkRef}
-                className="bookmarkletLink"
-                aria-label="SKPort roster capture bookmarklet"
-                onClick={(event) => event.preventDefault()}
-              >
-                Drag capture helper
-              </a>
-              <button type="button" className="secondary" onClick={copySkportCaptureBookmarklet}>
-                {skportBookmarkletCopied ? "Bookmarklet copied" : "Copy bookmarklet"}
-              </button>
-            </div>
+            <a
+              ref={skportBookmarkletLinkRef}
+              className="bookmarkletLink"
+              aria-label="SKPort roster capture bookmarklet"
+              onClick={(event) => event.preventDefault()}
+            >
+              Drag capture helper
+            </a>
+            <button type="button" className="secondary" onClick={copySkportCaptureBookmarklet}>
+              {skportBookmarkletCopied ? "Bookmarklet copied" : "Copy bookmarklet"}
+            </button>
+          </div>
+          <MoreDetails label="Import help">
+            <p>This unofficial import runs in your browser and ignores account tokens. It keeps your Base Skill settings when the capture lacks them.</p>
+            <p>If the helper stalls in Team Picks, turn Sync Data off and on again. You can also download the capture as JSON and open it here.</p>
             <details className="syncFallback">
-              <summary>Manual Network-panel fallback</summary>
-              <p>Record the Network panel while enabling Sync Data in Team Picks or the Progression Calculator, then save a HAR with response content. Include <code>search-chars</code>, <code>calculate/user-game-data</code>, and <code>calculate/material-list</code> for Base Skill unlocks and material inventory. Older <code>card/detail</code> captures are also supported.</p>
+              <summary>Manual HAR import</summary>
+              <p>Record the Network panel while enabling Sync Data in Team Picks or the Progression Calculator, then save a HAR with response content. Include <code>search-chars</code>, <code>calculate/user-game-data</code>, and <code>calculate/material-list</code> for Base Skills and materials. Older <code>card/detail</code> captures also work.</p>
             </details>
-            <div className="syncScopeGrid">
-              <div><span>Imported</span><strong>Ownership, level, promotion</strong></div>
-              <div><span>Imported when reported</span><strong>Base Skill unlocks, material inventory, combat skills, equipped loadouts</strong></div>
-              <div><span>Not available</span><strong>Partial level EXP, essences, item enhancement rolls</strong></div>
-            </div>
-            <div className="syncPaste">
-              <label htmlFor="skport-capture-text">Paste captured import data</label>
-              <textarea
-                id="skport-capture-text"
-                value={skportImportText}
-                onChange={(event) => {
-                  setSkportImportText(event.target.value);
-                  setSkportImportPreview(null);
-                  setSkportImportFileName(null);
-                  setSkportImportError(null);
-                }}
-                placeholder="Paste the data copied by the SKPort capture helper"
-                rows={4}
-                spellCheck={false}
-              />
-              <button type="button" className="secondary" onClick={previewPastedSkportImport} disabled={!skportImportText.trim()}>
-                Preview pasted capture
-              </button>
-            </div>
-            <div className="toolbarActions syncActions">
-              <button type="button" className="secondary" onClick={exportScenario}>Export backup JSON</button>
-              <label className="secondary upload">Choose JSON/HAR fallback<input type="file" accept="application/json,.json,.har" onChange={previewSkportImport} /></label>
-            </div>
-            {skportImportFileName && <p className="syncFileName">Selected: {skportImportFileName}</p>}
-            {skportImportError && <div className="messageBar error"><p>{skportImportError}</p></div>}
-            {skportImportPreview && (
-              <div className="syncPreview" aria-label="SKPort import preview">
-                <div className="panelHeader panelHeaderWide">
-                  <div>
-                    <p className="eyebrow">Preview</p>
-                    <h3>{skportImportPreview.completeRoster ? "Complete roster capture" : "Partial roster capture"}</h3>
-                  </div>
-                  <span className="miniStat">{skportImportPreview.matchedOperatorCount} matched</span>
+          </MoreDetails>
+          <div className="syncPaste">
+            <label htmlFor="skport-capture-text">Paste captured import data</label>
+            <textarea
+              id="skport-capture-text"
+              value={skportImportText}
+              onChange={(event) => {
+                setSkportImportText(event.target.value);
+                setSkportImportPreview(null);
+                setSkportImportFileName(null);
+                setSkportImportError(null);
+              }}
+              placeholder="Paste the data copied by the SKPort capture helper"
+              rows={4}
+              spellCheck={false}
+            />
+            <button type="button" className="secondary" onClick={previewPastedSkportImport} disabled={!skportImportText.trim()}>
+              Preview pasted capture
+            </button>
+          </div>
+          <div className="toolbarActions syncActions">
+            <button type="button" className="secondary" onClick={exportScenario}>Export backup JSON</button>
+            <label className="secondary upload">Choose JSON/HAR fallback<input type="file" accept="application/json,.json,.har" onChange={previewSkportImport} /></label>
+          </div>
+          {skportImportFileName && <p className="syncFileName">Selected: {skportImportFileName}</p>}
+          {skportImportError && <NoticeBanner notice={skportImportError} />}
+          {skportImportPreview && (
+            <div className="syncPreview" aria-label="SKPort import preview">
+              <div className="panelHeader panelHeaderWide">
+                <div>
+                  <h3>{skportImportPreview.completeRoster ? "Complete roster capture" : "Partial roster capture"}</h3>
                 </div>
+                <span className="miniStat">{skportImportPreview.matchedOperatorCount} matched</span>
+              </div>
+              {!skportImportPreview.completeRoster && <p>Only operators in this capture will be updated.</p>}
+              <MoreDetails>
                 <div className="syncPreviewStats">
                   <div><span>Operators in file</span><strong>{skportImportPreview.sourceOperatorCount}{skportImportPreview.reportedOperatorCount != null ? ` / ${skportImportPreview.reportedOperatorCount} reported` : ""}</strong></div>
-                  <div><span>Loadouts captured</span><strong>{skportImportPreview.loadoutOperatorCount} / {skportImportPreview.matchedOperatorCount}</strong></div>
-                  <div><span>Weapons reported</span><strong>{skportImportPreview.weaponCount}</strong></div>
-                  <div><span>Gear quantity</span><strong>{skportImportPreview.gearCount}</strong></div>
-                  <div><span>Tactical quantity</span><strong>{skportImportPreview.tacticalItemCount}</strong></div>
+                  <div><span>Loadouts</span><strong>{skportImportPreview.loadoutOperatorCount}</strong></div>
                   <div><span>Material types</span><strong>{skportImportPreview.inventorySnapshot?.materials?.length ?? 0}</strong></div>
-                  <div><span>Base Skills synced</span><strong>{skportImportPreview.characters.filter((character) => character.baseSkillStates).length} operators</strong></div>
+                  <div><span>Operators with Base Skills</span><strong>{skportImportPreview.characters.filter((character) => character.baseSkillStates).length}</strong></div>
                 </div>
-                <div className="messageBar warning syncPreviewWarnings">
-                  {skportImportPreview.warnings.map((warning) => <p key={warning}>{warning}</p>)}
-                </div>
-              </div>
-            )}
-            <label className="toggle syncConsent">
-              <input type="checkbox" checked={skportImportConsent} onChange={(event) => setSkportImportConsent(event.target.checked)} />
-              <span>I understand this is unofficial, have made any backup I need, and want to overwrite the fields listed above.</span>
-            </label>
-            <div className="toolbarActions syncActions">
-              <button type="button" onClick={confirmSkportImport} disabled={!skportImportConsent || (!skportImportPreview && !skportImportText.trim())}>Apply one-time import</button>
-              <button type="button" className="secondary" onClick={closeSkportImport}>Cancel</button>
+                <ul>{skportImportPreview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+              </MoreDetails>
             </div>
+          )}
+          <label className="toggle syncConsent">
+            <input type="checkbox" checked={skportImportConsent} onChange={(event) => setSkportImportConsent(event.target.checked)} />
+            <span>I agree to replace the saved roster data listed above.</span>
+          </label>
+          <div className="toolbarActions syncActions">
+            <button type="button" onClick={confirmSkportImport} disabled={!skportImportConsent || (!skportImportPreview && !skportImportText.trim())}>Apply one-time import</button>
+            <button type="button" className="secondary" onClick={closeSkportImport}>Cancel</button>
           </div>
-        </section>
+        </WorkspaceDialog>
       )}
 
-      {messages.length > 0 && <section className="messageBar">{messages.map((message) => <p key={message}>{message}</p>)}</section>}
-      {validationWarnings.length > 0 && (
-        <section className="messageBar warning">
-          {renderValidationIssueList(validationWarnings, "warning")}
-        </section>
-      )}
-      {validationErrors.length > 0 && (
-        <section className="messageBar error">
-          {renderValidationIssueList(validationErrors, "error")}
-        </section>
-      )}
+      <div className="tabBar" role="tablist" aria-label="Workspaces">
+        {tabs.map((tab, index) => (
+          <button
+            key={tab.id}
+            id={`${tab.id}-tab`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls={`${tab.id}-panel`}
+            className={`tabButton ${activeTab === tab.id ? "active" : ""}`}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            onClick={() => setActiveTab(tab.id)}
+            onKeyDown={(event) => {
+              const direction = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+              const nextIndex = event.key === "Home" ? 0
+                : event.key === "End" ? tabs.length - 1
+                : direction ? (index + direction + tabs.length) % tabs.length : null;
+              if (nextIndex == null) return;
+              event.preventDefault();
+              const next = tabs[nextIndex]!;
+              setActiveTab(next.id);
+              document.getElementById(`${next.id}-tab`)?.focus();
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-      <section className="tabShell">
-        <div className="tabBar" role="tablist" aria-label="Workspace sections">
-          {tabOptions.map((tab) => (
-            <button
-              key={tab.id}
-              id={`${tab.id}-tab`}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab.id}
-              aria-controls={`${tab.id}-panel`}
-              className={`tabButton ${activeTab === tab.id ? "active" : ""}`}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              <span>{tab.label}</span>
-              <small>{tab.detail}</small>
-            </button>
-          ))}
-        </div>
+      <main className="workspaceContent">
+        {notices.map((notice) => <NoticeBanner key={notice.summary} notice={notice} />)}
+        {validationWarnings.length > 0 && (
+          <section className="messageBar warning">
+            {renderValidationIssueList(validationWarnings, "warning")}
+          </section>
+        )}
+        {validationErrors.length > 0 && (
+          <section className="messageBar error">
+            {renderValidationIssueList(validationErrors, "error")}
+          </section>
+        )}
 
         {activeTab === "roster" && selectedOperator && (
           <section id="roster-panel" role="tabpanel" aria-labelledby="roster-tab" className="workspacePanel">
             <div className="panelHeader panelHeaderWide">
               <div>
-                <p className="eyebrow">Roster</p>
-                <h2>Operator portraits</h2>
+                <h2>Operator roster</h2>
+                <p className="workspaceMeta">
+                  {ownedOperators.length} owned / {catalog.operators.length} operators
+                  {" \u00b7 "}
+                  Roster import: {scenario.rosterImport ? formatLocalIsoDate(scenario.rosterImport.importedAt) : "Manual"}
+                </p>
               </div>
-              <span>{ownedOperators.length} owned / {catalog.operators.length} bundled</span>
+              <button type="button" className="secondary" onClick={openSkportImport}>Sync SKPort roster</button>
             </div>
 
             <div className="rosterWorkspace">
               <div className="rosterBrowser">
                 <div className="rosterToolbar">
-                  <label className="pill grow rosterSearchField">
+                  <label className="pill rosterSearchField">
                     <span>Search roster</span>
                     <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by operator name or id" />
                   </label>
@@ -2544,6 +2429,10 @@ function App() {
                   <article><span>Selected</span><strong>{selectedOperator.name}</strong></article>
                 </div>
 
+                <a className="rosterEditorJump" href="#operator-editor" onClick={(event) => {
+                  event.preventDefault();
+                  document.getElementById("operator-editor")?.focus();
+                }}>Edit selected operator</a>
                 <div className="rosterGridScroller">
                   {filteredOperators.length > 0 ? (
                     <div className="portraitGrid">
@@ -2552,6 +2441,7 @@ function App() {
                           key={operator.id}
                           type="button"
                           className={`portraitTile ${selectedOperator.id === operator.id ? "active" : ""} ${owned?.owned ? "owned" : "unowned"}`}
+                          aria-pressed={selectedOperator.id === operator.id}
                           onClick={() => setSelectedOperatorId(operator.id)}
                         >
                           <div className="portraitFrame">
@@ -2593,13 +2483,13 @@ function App() {
                 </div>
               </div>
 
-              <aside className="operatorEditor">
+              <aside id="operator-editor" className="operatorEditor" tabIndex={-1} aria-label="Selected operator">
                 <div className="operatorEditorHeader">
                   <div className="operatorEditorIdentity">
                     <OperatorPortrait catalog={catalog} operator={selectedOperator} className="detailAvatar" />
                     <div>
                       <p className="operatorName">{selectedOperator.name}</p>
-                      <p className="operatorMeta">{selectedOperator.className} | {selectedOperator.rarity} star | {selectedOperator.dataConfidence ?? "verified"}</p>
+                      <p className="operatorMeta">{selectedOperator.className} | {selectedOperator.rarity} star</p>
                     </div>
                   </div>
                   <label className="toggle editorToggle">
@@ -2615,14 +2505,8 @@ function App() {
                   </label>
                 </div>
 
-                <div className="editorStats">
-                  <article><span>Status</span><strong>{selectedOwnedState?.owned ? "Owned" : "Unowned"}</strong></article>
-                  <article><span>Promotion</span><strong>{getPromotionTierLabel(selectedOwnedState?.promotionTier ?? 0)}</strong></article>
-                  <article><span>Unlocked skills</span><strong>{selectedOwnedState?.baseSkillStates.filter((entry) => entry.unlockedRank > 0).length ?? 0}/{selectedOperator.baseSkills.length}</strong></article>
-                </div>
-
                 {!selectedOwnedState?.owned && (
-                  <p className="editorHint">You can preconfigure level, promotion, and Base Skills before marking this operator as owned. These values stay saved for planning, but the operator does not count as owned until you enable the toggle.</p>
+                  <p className="editorHint">Mark this operator as owned to include them in plans. You can save their settings now.</p>
                 )}
 
                 <div className="numericRow">
@@ -2657,40 +2541,36 @@ function App() {
                   </label>
                 </div>
 
-                <p className="editorHint editorHintSubtle">Level and promotion are used to estimate what it takes to unlock the next Base Skill rank. Base Skill unlocks depend on meeting the prerequisite level, reaching the required Elite tier, and then unlocking the skill itself.</p>
+                <MoreDetails label="How Base Skill upgrades work">
+                  <p>Level and promotion determine which upgrades you need before unlocking the next Base Skill rank.</p>
+                </MoreDetails>
 
                 {selectedOwnedState?.skportSnapshot && (
                   <section className="syncedLoadout" aria-label={`${selectedOperator.name} SKPort loadout`}>
-                    <div className="panelHeader panelHeaderWide">
-                      <div>
-                        <p className="eyebrow">SKPort snapshot</p>
-                        <h3>Equipped loadout</h3>
+                    <MoreDetails label="Equipped loadout">
+                      <p className="editorHint">This SKPort snapshot is included in JSON exports for reference.</p>
+                      {selectedOwnedState.skportSnapshot.potentialLevel != null && <p>Potential {selectedOwnedState.skportSnapshot.potentialLevel}</p>}
+                      <div className="syncedLoadoutGrid">
+                        <div>
+                          <span>Weapon</span>
+                          <strong>{selectedOwnedState.skportSnapshot.weapon?.name ?? selectedOwnedState.skportSnapshot.weapon?.id ?? "Not reported"}</strong>
+                          {selectedOwnedState.skportSnapshot.weapon?.level != null && <small>Level {selectedOwnedState.skportSnapshot.weapon.level}</small>}
+                        </div>
+                        <div>
+                          <span>Gear</span>
+                          <strong>{selectedOwnedState.skportSnapshot.gear.length} equipped piece{selectedOwnedState.skportSnapshot.gear.length === 1 ? "" : "s"}</strong>
+                          <small>{selectedOwnedState.skportSnapshot.gear.map((gear) => gear.name ?? gear.id).join(", ") || "Not reported"}</small>
+                        </div>
+                        <div>
+                          <span>Tactical item</span>
+                          <strong>{selectedOwnedState.skportSnapshot.tacticalItem?.name ?? selectedOwnedState.skportSnapshot.tacticalItem?.id ?? "Not reported"}</strong>
+                        </div>
+                        <div>
+                          <span>Combat skills</span>
+                          <strong>{selectedOwnedState.skportSnapshot.combatSkills.length} reported</strong>
+                        </div>
                       </div>
-                      {selectedOwnedState.skportSnapshot.potentialLevel != null && (
-                        <span className="miniStat">Potential {selectedOwnedState.skportSnapshot.potentialLevel}</span>
-                      )}
-                    </div>
-                    <div className="syncedLoadoutGrid">
-                      <div>
-                        <span>Weapon</span>
-                        <strong>{selectedOwnedState.skportSnapshot.weapon?.name ?? selectedOwnedState.skportSnapshot.weapon?.id ?? "Not reported"}</strong>
-                        {selectedOwnedState.skportSnapshot.weapon?.level != null && <small>Level {selectedOwnedState.skportSnapshot.weapon.level}</small>}
-                      </div>
-                      <div>
-                        <span>Gear</span>
-                        <strong>{selectedOwnedState.skportSnapshot.gear.length} equipped piece{selectedOwnedState.skportSnapshot.gear.length === 1 ? "" : "s"}</strong>
-                        <small>{selectedOwnedState.skportSnapshot.gear.map((gear) => gear.name ?? gear.id).join(", ") || "Not reported"}</small>
-                      </div>
-                      <div>
-                        <span>Tactical item</span>
-                        <strong>{selectedOwnedState.skportSnapshot.tacticalItem?.name ?? selectedOwnedState.skportSnapshot.tacticalItem?.id ?? "Not reported"}</strong>
-                      </div>
-                      <div>
-                        <span>Combat skills</span>
-                        <strong>{selectedOwnedState.skportSnapshot.combatSkills.length} reported</strong>
-                      </div>
-                    </div>
-                    <p className="editorHint editorHintSubtle">Reference only. Equipped loadout data is preserved in JSON exports but is not currently used by Dijiang assignment scoring.</p>
+                    </MoreDetails>
                   </section>
                 )}
 
@@ -2710,7 +2590,7 @@ function App() {
                             />
                             <div>
                               <strong>{skill.name}</strong>
-                              <p>{formatLabel(skill.facilityKind)} | {skill.dataConfidence ?? "verified"}</p>
+                              <p>{formatLabel(skill.facilityKind)}</p>
                             </div>
                           </div>
                           <select
@@ -2727,7 +2607,9 @@ function App() {
                             <option value={2}>{getRankLabel(skill, 2)}</option>
                           </select>
                         </div>
-                        <p className="skillBody">{describeSkill(skill)}</p>
+                        <MoreDetails label="Skill effects">
+                          <p>{describeSkill(skill)}</p>
+                        </MoreDetails>
                       </article>
                     );
                   })}
@@ -2741,10 +2623,40 @@ function App() {
           <section id="planner-panel" role="tabpanel" aria-labelledby="planner-tab" className="workspacePanel plannerPanel">
             <div className="panelHeader panelHeaderWide">
               <div>
-                <p className="eyebrow">Planner</p>
                 <h2>Dijiang layout</h2>
               </div>
               <span>{scenario.facilities.hardAssignments.length} hard assignment{scenario.facilities.hardAssignments.length === 1 ? "" : "s"}</span>
+            </div>
+
+            <div className="settingsGrid facilitySettings">
+              <label className="toggle settingsToggle">
+                <input
+                  type="checkbox"
+                  checked={scenario.options.maxFacilities}
+                  onChange={(event) => updateScenario((current) => ({
+                    ...current,
+                    options: {
+                      ...current.options,
+                      maxFacilities: event.target.checked,
+                    },
+                  }))}
+                />
+                <span className="labelWithHelp">
+                  <span>Max facilities overlay</span>
+                  <HelpPopover
+                    label="?"
+                    assistiveLabel="How max facilities works"
+                    content="Try a fully upgraded base while keeping your saved room settings. The planner uses a level 5 Control Nexus and level 3 facilities."
+                  />
+                </span>
+              </label>
+              <label className="toggle settingsToggle">
+                <input type="checkbox" checked={scenario.options.shiftRotation?.enabled ?? false}
+                  onChange={(event) => updateScenario((current) => ({ ...current,
+                    options: { ...current.options, shiftRotation: { ...current.options.shiftRotation, enabled: event.target.checked } },
+                  }))} />
+                <span>Cabin shift rotation (A/B)</span>
+              </label>
             </div>
 
             {scenario.options.shiftRotation?.enabled && <ShiftRotationControls scenario={scenario} rooms={roomOptions}
@@ -2823,9 +2735,7 @@ function App() {
                           </div>
                         {roomLocked && (
                           <p className="roomMeta">
-                            {scenario.facilities.receptionRoom.enabled
-                              ? "Saved as enabled for later. The room stays inactive until Control Nexus level 3."
-                              : "You can preconfigure this room now. It stays inactive until Control Nexus level 3."}
+                            Opens at Control Nexus level 3. You can save settings now.
                           </p>
                         )}
                         <div className="plannerStatRow">
@@ -2916,9 +2826,7 @@ function App() {
                       </div>
                       {roomLocked && (
                         <p className="roomMeta">
-                          {room.enabled
-                            ? "Saved as enabled for later. The room stays inactive until Control Nexus level 3."
-                            : "You can preconfigure this room now. It stays inactive until Control Nexus level 3."}
+                          Opens at Control Nexus level 3. You can save settings now.
                         </p>
                       )}
                       <div className="plannerCellGrid plannerConfigRow">
@@ -2978,7 +2886,7 @@ function App() {
                             <option value="">No recipe</option>
                             {catalog.recipes.filter((entry) => entry.facilityKind === "manufacturing_cabin").map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
                           </select>
-                          <small className="plannerCellNote">{roomLocked ? "Saved for later. Optimization ignores this room until Control Nexus level 3." : recipe ? `${formatLabel(recipe.productKind)} | ${formatDurationMinutes(recipe.baseDurationMinutes)} | output ${recipe.outputAmount ?? "?"}` : "No recipe selected"}</small>
+                          <small className="plannerCellNote">{recipe && formatLabel(recipe.productKind)}</small>
                         </label>
                       </div>
                     </div>
@@ -2990,7 +2898,7 @@ function App() {
                 const growthSlotCap = getGrowthSlotCap(catalog, room.level);
                 const roomLocked = index >= unlockedGrowthRoomCount;
                 return (
-                  <article className="roomCard plannerRoomCard plannerRoomCardWide" key={room.id}>
+                  <article className="roomCard plannerRoomCard" key={room.id}>
                     <div className="plannerRoomBody plannerRoomBodyWide">
                       <div className="plannerRoomIntro">
                         <div className="facilityHeader">
@@ -3002,9 +2910,7 @@ function App() {
                         </div>
                         {roomLocked && (
                           <p className="roomMeta">
-                            {room.enabled
-                              ? "Saved as enabled for later. The room stays inactive until Control Nexus level 2."
-                              : "You can preconfigure this room now. It stays inactive until Control Nexus level 2."}
+                            Opens at Control Nexus level 2. You can save settings now.
                           </p>
                         )}
                         <div className="plannerStatRow">
@@ -3100,13 +3006,7 @@ function App() {
                                 <option value="">Empty slot</option>
                                 {catalog.recipes.filter((entry) => entry.facilityKind === "growth_chamber").map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
                               </select>
-                              <small className="plannerCellNote">
-                                {roomLocked
-                                  ? "Saved for later. Optimization ignores this room until Control Nexus level 2."
-                                  : selectedRecipe
-                                    ? `${formatLabel(selectedRecipe.productKind)} | ${formatDurationMinutes(selectedRecipe.baseDurationMinutes)} | output ${selectedRecipe.outputAmount ?? "?"}`
-                                    : "Empty slot"}
-                              </small>
+                              {selectedRecipe && <small className="plannerCellNote">{formatLabel(selectedRecipe.productKind)}</small>}
                             </label>
                           );
                         })}
@@ -3123,20 +3023,9 @@ function App() {
                   <div className="facilityHeader">
                     <div>
                       <h3>Hard assignments</h3>
-                      <p>Optional overrides. Leave this empty to let the optimizer place everyone freely.</p>
-                      {scenario.options.shiftRotation?.enabled && <p>Up to 3 operators per shift, or 6 per facility at maximum capacity. New pins use an available shift automatically.</p>}
+                      <p>Pin operators to rooms you want them to work in.</p>
                     </div>
                     <span className="miniStat">{scenario.facilities.hardAssignments.length} pinned</span>
-                  </div>
-                  <div className="plannerStatRow">
-                    <div className="plannerStatCell">
-                      <span>Owned operators</span>
-                      <strong>{ownedOperators.length}</strong>
-                    </div>
-                    <div className="plannerStatCell">
-                      <span>Target rooms</span>
-                      <strong>{roomOptions.length}</strong>
-                    </div>
                   </div>
                 </div>
                 <div className="hardAssignmentGrid">
@@ -3262,31 +3151,161 @@ function App() {
           </section>
         )}
 
+        {activeTab === "objectives" && (
+          <section id="objectives-panel" role="tabpanel" aria-labelledby="objectives-tab" className="workspacePanel">
+            <h2>Objectives</h2>
+            <section className="objectivePanel" aria-labelledby="production-priorities">
+              <h3 id="production-priorities">Production priorities</h3>
+              <div className="settingsGrid">
+                <label className="pill">
+                  <span className="labelWithHelp">
+                    <span>Demand profile</span>
+                    <HelpPopover
+                      label="?"
+                      assistiveLabel={`Choose which outputs to prioritize. Current mode: ${formatLabel(demandProfile.preset)}.`}
+                      content={"Balanced considers all outputs. Custom lets you set your own priorities."}
+                    />
+                  </span>
+                  <select value={demandProfile.preset} onChange={(event) => setDemandPreset(event.target.value as DemandProfilePreset)}>
+                    {DEMAND_PROFILE_PRESETS.map((preset) => <option key={preset} value={preset}>{formatLabel(preset)}</option>)}
+                  </select>
+                  <small>{getDemandProfileSummary(demandProfile.preset)}</small>
+                </label>
+                <label className="pill">
+                  <span className="labelWithHelp">
+                    <span>Priority recipe</span>
+                    <HelpPopover
+                      label="?"
+                      assistiveLabel={`Boost one exact recipe when you care about a specific material. Current recipe: ${demandProfile.priorityRecipeId ? (catalog.recipes.find((recipe) => recipe.id === demandProfile.priorityRecipeId)?.name ?? demandProfile.priorityRecipeId) : "None"}.`}
+                      content={"Give one recipe extra weight when the planner compares teams."}
+                    />
+                  </span>
+                  <select
+                    value={demandProfile.priorityRecipeId ?? ""}
+                    onChange={(event) => setPriorityRecipeId(event.target.value)}
+                  >
+                    <option value="">None</option>
+                    {priorityRecipeOptions.map((recipe) => (
+                      <option key={recipe.id} value={recipe.id}>
+                        {recipe.name} ({formatLabel(recipe.productKind)})
+                      </option>
+                    ))}
+                  </select>
+                  <small>Give one recipe extra priority.</small>
+                </label>
+              </div>
+              {demandProfile.preset === "custom" && (
+                <section className="customWeights" aria-labelledby="custom-demand-weights">
+                  <h4 id="custom-demand-weights">Custom demand weights</h4>
+                  <div className="objectiveGrid">
+                    {DEMAND_WEIGHT_ORDER.map((productKind) => (
+                      <label className="pill rangePill objectiveWeightField" key={productKind}>
+                        <span>{formatLabel(productKind)}</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={4}
+                          step={0.25}
+                          value={demandProfile.productWeights[productKind]}
+                          onChange={(event) => setDemandWeight(productKind, Number(event.target.value))}
+                        />
+                        <strong>{formatWeight(demandProfile.productWeights[productKind])}</strong>
+                      </label>
+                    ))}
+                    <label className="pill rangePill objectiveWeightField">
+                      <span>Reception utility</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={4}
+                        step={0.25}
+                        value={demandProfile.receptionWeight}
+                        onChange={(event) => setReceptionDemandWeight(Number(event.target.value))}
+                      />
+                      <strong>{formatWeight(demandProfile.receptionWeight)}</strong>
+                    </label>
+                  </div>
+                </section>
+              )}
+            </section>
+            <section className="objectivePanel" aria-labelledby="unlock-settings">
+              <h3 id="unlock-settings">Unlock recommendations</h3>
+              <div className="settingsGrid">
+                <label className="pill">
+                  <span className="labelWithHelp">
+                    <span>Recommend Unlocks Ranking</span>
+                    <HelpPopover
+                      label="?"
+                      assistiveLabel={`How upgrades are ranked. Current mode: ${formatLabel(scenario.options.upgradeRankingMode ?? "balanced")}.`}
+                      content={`Balanced favors the biggest benefit. ROI favors the best return for the effort. Fastest favors upgrades you can unlock sooner.`}
+                    />
+                  </span>
+                  <select
+                    value={scenario.options.upgradeRankingMode ?? "balanced"}
+                    onChange={(event) => updateScenario((current) => ({
+                      ...current,
+                      options: {
+                        ...current.options,
+                        upgradeRankingMode: event.target.value as "fastest" | "roi" | "balanced",
+                      },
+                    }))}
+                  >
+                    <option value="balanced">Balanced</option>
+                    <option value="roi">ROI</option>
+                    <option value="fastest">Fastest</option>
+                  </select>
+                  <small>{getUpgradeRankingModeSummary(scenario.options.upgradeRankingMode ?? "balanced")}</small>
+                </label>
+                <label className="toggle settingsToggle">
+                  <input type="checkbox" checked={scenario.options.useTransmutation ?? false}
+                    onChange={(event) => updateScenario((current) => ({
+                      ...current,
+                      options: { ...current.options, useTransmutation: event.target.checked },
+                    }))} />
+                  <span className="labelWithHelp">
+                    <span>Use Transmute for unlocks</span>
+                    <HelpPopover
+                      label="?"
+                      assistiveLabel="Transmute requirements and effects"
+                      content="Enable once you have unlocked Transmute in Arrival at Wuling. Recommend unlocks can use one higher-tier material to make two lower-tier materials at the base yield."
+                    />
+                  </span>
+                </label>
+              </div>
+            </section>
+          </section>
+        )}
+
         {activeTab === "results" && (
           <section id="results-panel" role="tabpanel" aria-labelledby="results-tab" className="workspacePanel resultPanel">
             <div className="panelHeader panelHeaderWide">
-              <div>
-                <p className="eyebrow">Results</p>
-                <h2>Why this wins</h2>
-              </div>
-              <span>{completedResultsCount > 0 ? `${completedResultsCount} pane${completedResultsCount === 1 ? "" : "s"} ready` : "Waiting to run"}</span>
+              <h2 id="results-heading" tabIndex={-1}>Results</h2>
             </div>
 
             {result ? (
               <div className="resultWorkspace">
-                <div className="resultTextNotes">
-                  {result.search && <p className="status">{result.search.scheduleSearch
-                    ? "Shift teams and daily schedules optimized. Best plan found; global optimality not proven."
-                    : result.search.complete
-                    ? "Search complete: optimal for the current modeled objective."
-                    : "Best assignment found; optimality not proven. More search effort may find a better plan."} {result.search.visitedNodes.toLocaleString()} states visited.</p>}
-                  <p>Unstaffed slots use no operator and add no staffing or skill effects. Each operator appears once in the plan.</p>
-                  <p>Room scores exclude the shipwide gain credited to Control Nexus. Working hours and outputs include its support.</p>
-                  {scenario.options.shiftRotation?.enabled && <p>Facilities rotate only when both shifts have operators. A facility with one team uses normal operation and rests when Mood is depleted.</p>}
-                </div>
+                <article className="resultSummary">
+                  <h3>Expected production</h3>
+                  {projectedOutputEntries.length > 0 ? (
+                    <div className="summaryOutputs">
+                      {projectedOutputEntries.map(([productKind, value]) => <span key={productKind}>{formatLabel(productKind)} {value.toFixed(2)}/hr</span>)}
+                    </div>
+                  ) : <p className="status">This plan has no hourly production.</p>}
+                  {searchCaveat && <p className="warningText">{searchCaveat}</p>}
+                  {result.warnings.some((warning) => warning !== optimizationSearchWarning) && <p className="warningText">Some settings were skipped or adjusted. See how this plan was chosen.</p>}
+                  <MoreDetails label="How this plan was chosen">
+                    <p>The planner compares teams using your production priorities and any work-time goals.</p>
+                    <p>Total score (pts): <strong>{formatScorePoints(result.totalScore)}</strong></p>
+                    {result.search && <p>{result.search.complete ? "Best plan for these settings." : "Best plan found so far."} {result.search.visitedNodes.toLocaleString()} plans or search steps checked.</p>}
+                    <p>Control Nexus support is included in expected work time and output.</p>
+                    {result.warnings.length > 0 && <ul>{[...new Set(result.warnings)].map((warning) => <li key={warning}>{warning}</li>)}</ul>}
+                  </MoreDetails>
+                </article>
                 {(result.workTimeGoals?.length ?? 0) > 0 && <div className="resultWorkTimeGoals">
                   <h3>Hard Assignment work-time goals</h3>
-                  <p className="subtle">Minimum-hour shortfalls take priority, then combined active hours for Maximize goals, then production. Hours include Mood and recovery. Shared shifts share the same schedule. Maximum hours are the best found, not a proven limit.</p>
+                  <MoreDetails>
+                    <p>The planner tries to meet minimum hours first, then maximize work time for selected operators, then improve production. Estimates include Mood and rest.</p>
+                  </MoreDetails>
                   <table>
                     <thead><tr><th>Operator</th><th>Goal</th><th>Estimated work/day</th><th>Result</th></tr></thead>
                     <tbody>{result.workTimeGoals!.map((goal, index) => <tr key={`${goal.operatorId}-${index}`}>
@@ -3304,21 +3323,6 @@ function App() {
                     <strong>{operatorsById.get(entry.operatorId)?.name ?? entry.operatorId}</strong>: {entry.reasons.join(" ")}
                   </li>)}</ul>
                 </details>}
-                {optimizationSearchWarning && (
-                  <article className="resultSummary resultAlertSummary">
-                    <div className="panelHeader panelHeaderWide">
-                      <div>
-                        <p className="eyebrow">Optimization</p>
-                        <h3>Search stopped</h3>
-                      </div>
-                      <span className="miniStat">{formatScorePoints(result.totalScore)} pts</span>
-                    </div>
-                    <div className="resultNotesGrid">
-                      <p className="warningText resultNoteCell">{optimizationSearchWarning}</p>
-                    </div>
-                  </article>
-                )}
-
                 <div className="resultGrid">
                   {orderedResultRoomPlans.map((room) => {
                     const recipes = (room.chosenRecipeIds ?? [])
@@ -3342,12 +3346,8 @@ function App() {
                             {scenario.options.shiftRotation?.enabled && !room.shift && <p>Normal operation</p>}
                             {room.shiftSchedule && <p>{formatShiftTime(room.shiftSchedule.startMinute)}–{formatShiftTime(room.shiftSchedule.endMinute)} · {room.scheduledHoursPerDay?.toFixed(0)}h scheduled</p>}
                           </div>
-                          <span className="miniStat">{room.dataConfidence}</span>
+                          {room.dataConfidence !== "verified" && <span className="miniStat">Estimated</span>}
                         </div>
-                        {room.workingHoursPerDay !== undefined && <p className="shiftResultSummary">
-                          Estimated work {room.workingHoursPerDay.toFixed(2)}h/day · {room.shift ? "Downtime" : "Rest"} {room.downtimeHoursPerDay?.toFixed(2)}h/day
-                          {room.assignedOperatorIds.length > 0 && room.estimatedWorkHoursFromFullMood !== undefined && <><br />Single stint from full Mood: {room.estimatedWorkHoursFromFullMood === null ? "no Mood drain" : `${room.estimatedWorkHoursFromFullMood.toFixed(2)}h at estimated support`}</>}
-                        </p>}
                         <div className="operatorChipList operatorChipGrid">
                           {room.assignedOperatorIds.map((operatorId, slotIndex) => {
                             const operator = operatorsById.get(operatorId);
@@ -3380,8 +3380,7 @@ function App() {
                             {recipes.map((recipe) => (
                               <span className="resultRecipeChip" key={`${room.roomId}-${recipe.id}`}>
                                 <strong>{recipe.name}</strong>
-                                <small>{formatLabel(recipe.productKind)}</small>
-                              </span>
+                                  </span>
                             ))}
                           </div>
                         )}
@@ -3395,102 +3394,67 @@ function App() {
                             ))}
                           </div>
                         )}
-                        <div className="resultMetricGrid resultMetricGridSecondary">
-                          <div className="resultMetric">
-                            <span>Total (pts)</span>
-                            <strong>{formatScorePoints(room.projectedScore)}</strong>
-                          </div>
-                          <div className="resultMetric">
-                            <span>Direct (pts)</span>
-                            <strong>{formatScorePoints(room.scoreBreakdown.directProductionScore)}</strong>
-                          </div>
-                          <div className="resultMetric">
-                            <span>Support (pts)</span>
-                            <strong>{formatScorePoints(room.scoreBreakdown.supportRoomScore)}</strong>
-                          </div>
-                          <div className="resultMetric">
-                            <span>Cross-room (pts)</span>
-                            <strong>{formatScorePoints(room.scoreBreakdown.crossRoomBonusContribution)}</strong>
-                          </div>
-                        </div>
-                        {(room.usedFallbackHeuristics || roomWarnings.length > 0) && (
-                          <div className="resultNotesGrid">
-                            {room.usedFallbackHeuristics && <p className="warningText resultNoteCell">Fallback heuristics were used for part of this room score.</p>}
-                            {roomWarnings.map((warning) => <p className="warningText resultNoteCell" key={`${room.roomId}-${warning}`}>{warning}</p>)}
-                          </div>
+                        {nonZeroRoomOutputs.length === 0 && room.assignedOperatorIds.length > 0 && room.roomKind === "control_nexus" && (
+                          <p className="resultLine">Supports the other rooms.</p>
                         )}
+                        {nonZeroRoomOutputs.length === 0 && room.assignedOperatorIds.length > 0 && room.roomKind === "reception_room" && (
+                          <p className="resultLine">Helps collect clues.</p>
+                        )}
+                        {roomWarnings.length > 0 && <p className="warningText">This room has limits. See More details.</p>}
+                        <MoreDetails>
+                          {room.workingHoursPerDay !== undefined && <p className="shiftResultSummary">
+                            Estimated work {room.workingHoursPerDay.toFixed(2)}h/day · {room.shift ? "Downtime" : "Rest"} {room.downtimeHoursPerDay?.toFixed(2)}h/day
+                            {room.assignedOperatorIds.length > 0 && room.estimatedWorkHoursFromFullMood !== undefined && <><br />With full Mood: {room.estimatedWorkHoursFromFullMood === null ? "no Mood drain" : `${room.estimatedWorkHoursFromFullMood.toFixed(2)}h at estimated support`}</>}
+                          </p>}
+                          <div className="resultMetricGrid">
+                            <div className="resultMetric">
+                              <span>Total (pts)</span>
+                              <strong>{formatScorePoints(room.projectedScore)}</strong>
+                            </div>
+                            <div className="resultMetric">
+                              <span>Direct (pts)</span>
+                              <strong>{formatScorePoints(room.scoreBreakdown.directProductionScore)}</strong>
+                            </div>
+                            <div className="resultMetric">
+                              <span>Support (pts)</span>
+                              <strong>{formatScorePoints(room.scoreBreakdown.supportRoomScore)}</strong>
+                            </div>
+                            <div className="resultMetric">
+                              <span>Cross-room (pts)</span>
+                              <strong>{formatScorePoints(room.scoreBreakdown.crossRoomBonusContribution)}</strong>
+                            </div>
+                          </div>
+                          {(room.usedFallbackHeuristics || roomWarnings.length > 0) && (
+                            <div className="resultNotesGrid">
+                              {room.usedFallbackHeuristics && <p className="warningText resultNoteCell">Part of this room estimate uses approximate data.</p>}
+                              {roomWarnings.map((warning) => <p className="warningText resultNoteCell" key={`${room.roomId}-${warning}`}>{warning}</p>)}
+                            </div>
+                          )}
+                        </MoreDetails>
                       </article>
                     );
                   })}
                 </div>
-
-                <article className="resultSummary">
-                  <div className="panelHeader panelHeaderWide">
-                    <div>
-                      <p className="eyebrow">Optimization</p>
-                      <h3>Scenario snapshot</h3>
-                    </div>
-                    <span className="miniStat">{result.roomPlans.some((room) => room.shift) && result.roomPlans.some((room) => !room.shift)
-                      ? `${result.roomPlans.filter((room) => !room.shift).length} normal · ${result.roomPlans.filter((room) => room.shift).length} shifts planned`
-                      : `${orderedResultRoomPlans.length} ${result.roomPlans.some((room) => room.shift) ? "shifts" : "rooms"} planned`}</span>
-                  </div>
-                  <div className="resultSummaryGrid">
-                    <div className="resultMetric resultMetricHighlight">
-                      <span>Total score (pts)</span>
-                      <strong>{formatScorePoints(result.totalScore)}</strong>
-                    </div>
-                    <div className="resultMetric">
-                      <span>Score model</span>
-                      <strong>{result.supportWeightsVersion}</strong>
-                    </div>
-                    <div className="resultMetric">
-                      <span>Warnings</span>
-                      <strong>{result.warnings.length}</strong>
-                    </div>
-                    <div className="resultMetric">
-                      <span>Tracked outputs</span>
-                      <strong>{projectedOutputEntries.length}</strong>
-                    </div>
-                  </div>
-                  <div className="summaryOutputs">
-                    {projectedOutputEntries.map(([productKind, value]) => <span key={productKind}>{formatLabel(productKind)} {value.toFixed(2)}/hr</span>)}
-                  </div>
-                  {secondaryResultWarnings.length > 0 && (
-                    <div className="resultNotesGrid">
-                      {secondaryResultWarnings.map((warning) => <p className="warningText resultNoteCell" key={warning}>{warning}</p>)}
-                    </div>
-                  )}
-                </article>
               </div>
-            ) : (
-              <p className="status">Run optimize to generate assignments, confidence, and recipe-backed output.</p>
+            ) : !recommendations && (
+              <div className="emptyResults">
+                <p className="status">Optimize your current roster and facilities to see assignments and projected output.</p>
+                <button type="button" onClick={() => requestRun("optimization")} disabled={runInProgress}>Run optimization</button>
+              </div>
             )}
 
             {recommendations && (
               <div className="recommendationStack">
-                <div className="resultTextNotes">
-                  {recommendations.searchComplete != null && <p className="status">{recommendations.searchComplete
-                    ? "All unlocks evaluated individually. Best plans proven optimal for the modeled objective."
-                    : "All unlocks evaluated individually. Gains compare the best plans found; global optimality is not proven."}</p>}
-                  {recommendations.warnings?.map((warning) => <p className="warningText" key={warning}>{warning}</p>)}
-                </div>
-                <div className="panelHeader panelHeaderWide">
-                  <div>
-                    <p className="eyebrow">Recommendations</p>
-                    <h3>Next unlocks</h3>
-                  </div>
-                  <span className="miniStat">{recommendationEntries.length} candidates</span>
-                </div>
-                <div className="resultSummaryGrid recommendationSummaryGrid">
-                  <div className="resultMetric">
-                    <span>Baseline score (pts)</span>
-                    <strong>{formatScorePoints(recommendations.baselineScore)}</strong>
-                  </div>
-                  <div className="resultMetric">
-                    <span>Ranking mode</span>
-                    <strong>{formatLabel(recommendations.rankingMode)}</strong>
-                  </div>
-                </div>
+                <h3>Next unlocks</h3>
+                {recommendationEntries.length === 0 && <p className="status">No unlock recommendations for your current roster.</p>}
+                {recommendations.searchComplete === false && <p className="warningText">Estimated gains use the best plans found.</p>}
+                {recommendationWarnings.length > 0 && <p className="warningText">Some upgrade estimates are limited. See how upgrades were ranked.</p>}
+                <MoreDetails label="How upgrades were ranked">
+                  <p>Each upgrade is checked on its own against your current plan.</p>
+                  <p>{getUpgradeRankingModeSummary(recommendations.rankingMode)}</p>
+                  <p>Baseline score (pts): <strong>{formatScorePoints(recommendations.baselineScore)}</strong></p>
+                  {recommendationWarnings.length > 0 && <ul>{recommendationWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
+                </MoreDetails>
                 <div className="recommendationGrid">
                   {recommendationEntries.map((recommendation) => {
                   const operator = operatorsById.get(recommendation.action.operatorId);
@@ -3521,74 +3485,79 @@ function App() {
                               : recommendation.action.skillId}
                           />
                         </div>
-                        <span className="miniStat">{formatScorePoints(recommendation.scoreDelta, true)} pts</span>
+                        <p className="miniStat recommendationGain">
+                          Score gain <strong>{formatScorePoints(recommendation.scoreDelta, true)} pts</strong>
+                        </p>
                       </div>
-                      <div className="resultMetricGrid">
-                        <div className="resultMetric">
-                          <span>Score gain (pts)</span>
-                          <strong>{formatScorePoints(recommendation.scoreDelta, true)}</strong>
-                        </div>
-                        {recommendation.effortScore != null && (
+                      {recommendation.projectedOutputChanges?.length ? (
+                        <p className="resultLine">{recommendation.projectedOutputChanges.slice(0, 2).map((change) => (
+                          `${formatLabel(change.productKind)} ${formatOutputRateDelta(change.after - change.before)}`
+                        )).join(" / ")}</p>
+                      ) : recommendation.workTimeImprovement &&
+                        (recommendation.workTimeImprovement.minimumShortfallReductionHours > 0 || recommendation.workTimeImprovement.maximizedHoursGain > 0) && (
+                        <p className="resultLine">Helps meet your work-time goals.</p>
+                      )}
+                      <p className="status">{recommendation.estimatedDaysToUnlock == null
+                        ? "Unlock time unavailable."
+                        : `Estimated unlock time: ${recommendation.estimatedDaysToUnlock.toFixed(1)} days.`}</p>
+                      <MoreDetails>
+                        <div className="resultMetricGrid">
+                          {recommendation.effortScore != null && (
+                            <div className="resultMetric">
+                              <span>Effort score</span>
+                              <strong>{recommendation.effortScore.toFixed(1)}</strong>
+                            </div>
+                          )}
                           <div className="resultMetric">
-                            <span>Effort score</span>
-                            <strong>{recommendation.effortScore.toFixed(1)}</strong>
+                            <span>Gain per effort (pts)</span>
+                            <strong>{formatScorePoints(recommendation.roi)}</strong>
+                          </div>
+                        </div>
+                        {(recommendation.projectedOutputChanges?.length ?? 0) > 0 && (
+                          <div className="resultNotesGrid">
+                            {recommendation.projectedOutputChanges?.map((change) => (
+                              <p className="resultLine resultNoteCell" key={change.productKind}>{formatProjectedOutputChange(change)}</p>
+                            ))}
                           </div>
                         )}
-                        <div className="resultMetric">
-                          <span>ROI (pts/effort)</span>
-                          <strong>{formatScorePoints(recommendation.roi)}</strong>
-                        </div>
-                        <div className="resultMetric">
-                          <span>ETA</span>
-                          <strong>{formatEstimatedDays(recommendation.estimatedDaysToUnlock)}</strong>
-                        </div>
-                      </div>
-                      {(recommendation.projectedOutputChanges?.length ?? 0) > 0 && (
-                        <div className="resultNotesGrid">
-                          {recommendation.projectedOutputChanges?.map((change) => (
-                            <p className="resultLine resultNoteCell" key={change.productKind}>{formatProjectedOutputChange(change)}</p>
-                          ))}
-                        </div>
-                      )}
-                      {recommendation.action.unlockHint && (
-                        <div className="resultNotesGrid recommendationInfoGrid">
-                          <p className="resultLine resultNoteCell">{recommendation.action.unlockHint}</p>
-                        </div>
-                      )}
-                      <div className="resultDataGrid">
-                        <div className="resultDataCell">
-                          <span>Leveling</span>
-                          <MaterialCostList catalog={catalog} costs={recommendation.action.levelMaterialCosts} />
-                        </div>
-                        <div className="resultDataCell">
-                          <span>Promotion</span>
-                          <MaterialCostList catalog={catalog} costs={recommendation.action.promotionMaterialCosts} />
-                        </div>
-                        <div className="resultDataCell">
-                          <span>Skill</span>
-                          <MaterialCostList catalog={catalog} costs={recommendation.action.skillMaterialCosts} />
-                        </div>
-                        {materialsToAcquire && (
+                        {recommendation.action.unlockHint && (
+                          <p>{recommendation.action.unlockHint}</p>
+                        )}
+                        <div className="resultDataGrid">
                           <div className="resultDataCell">
-                            <span>{transmutationPlan ? "Still needed with Transmute" : "Still needed after inventory"}</span>
-                            {materialsToAcquire.length > 0
-                              ? <MaterialCostList catalog={catalog} costs={materialsToAcquire} />
-                              : <p>{transmutationPlan ? "Covered by inventory with Transmute" : "Covered by imported inventory"}</p>}
+                            <span>Leveling</span>
+                            <MaterialCostList catalog={catalog} costs={recommendation.action.levelMaterialCosts} />
+                          </div>
+                          <div className="resultDataCell">
+                            <span>Promotion</span>
+                            <MaterialCostList catalog={catalog} costs={recommendation.action.promotionMaterialCosts} />
+                          </div>
+                          <div className="resultDataCell">
+                            <span>Skill</span>
+                            <MaterialCostList catalog={catalog} costs={recommendation.action.skillMaterialCosts} />
+                          </div>
+                          {materialsToAcquire && (
+                            <div className="resultDataCell">
+                              <span>{transmutationPlan ? "Still needed with Transmute" : "Still needed after inventory"}</span>
+                              {materialsToAcquire.length > 0
+                                ? <MaterialCostList catalog={catalog} costs={materialsToAcquire} />
+                                : <p>{transmutationPlan ? "Covered by inventory with Transmute" : "Covered by imported inventory"}</p>}
+                            </div>
+                          )}
+                        </div>
+                        {extraNotes.length > 0 && (
+                          <div className="resultNotesGrid">
+                            {extraNotes.map((note) => (
+                              <p
+                                className={`${note.includes("does not improve") || note.includes("No bundled upgrade cost") ? "warningText" : "resultLine"} resultNoteCell`}
+                                key={`${recommendation.action.operatorId}-${recommendation.action.skillId}-${note}`}
+                              >
+                                {note}
+                              </p>
+                            ))}
                           </div>
                         )}
-                      </div>
-                      {extraNotes.length > 0 && (
-                        <div className="resultNotesGrid">
-                          {extraNotes.map((note) => (
-                            <p
-                              className={`${note.includes("does not improve") || note.includes("No bundled upgrade cost") ? "warningText" : "resultLine"} resultNoteCell`}
-                              key={`${recommendation.action.operatorId}-${recommendation.action.skillId}-${note}`}
-                            >
-                              {note}
-                            </p>
-                          ))}
-                        </div>
-                      )}
+                      </MoreDetails>
                     </article>
                   );
                   })}
@@ -3597,8 +3566,8 @@ function App() {
             )}
           </section>
         )}
-      </section>
-    </main>
+      </main>
+    </div>
   );
 }
 

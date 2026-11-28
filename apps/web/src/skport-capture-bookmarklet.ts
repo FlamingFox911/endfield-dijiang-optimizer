@@ -3,7 +3,7 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
   var stateKey="__endfieldDijiangRosterCapture";
   var targetPaths=["/game/endfield/team/user-game-data","/game/endfield/calculate/user-game-data","/game/endfield/card/detail"];
   if(!/(^|\.)skport\.com$/i.test(location.hostname)){
-    alert("Open the official SKPort website before running the Endfield roster capture bookmarklet.");
+    alert("Open Team Picks on SKPort, then run the capture helper.");
     return;
   }
   if(window[stateKey]&&typeof window[stateKey].focus==="function"){
@@ -24,7 +24,7 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
   var panel=document.createElement("div");
   panel.id="endfield-dijiang-roster-capture";
   panel.setAttribute("style","position:fixed;z-index:2147483647;right:20px;bottom:20px;width:min(380px,calc(100vw - 40px));padding:18px;border:1px solid #d89b37;border-radius:14px;background:#171a20;color:#f8f4ea;box-shadow:0 18px 50px rgba(0,0,0,.45);font:14px/1.45 system-ui,sans-serif;text-align:left");
-  panel.innerHTML="<div style='font-weight:750;font-size:16px;margin-bottom:7px'>Endfield roster capture is ready</div><div data-capture-status>In Team Picks, enable or re-enable the official Sync Data option. The helper will capture every owned operator automatically.</div><div style='margin-top:9px;color:#d5c8b3;font-size:12px'>Only roster, inventory, and equipped-loadout data will be copied. Request credentials and account identifiers are excluded.</div><div style='display:flex;flex-wrap:wrap;gap:8px;margin-top:12px'><button type='button' data-capture-copy hidden style='padding:7px 11px;border:1px solid #79bd8f;border-radius:8px;background:#28633d;color:#fff;cursor:pointer'>Copy import data</button><button type='button' data-capture-download hidden style='padding:7px 11px;border:1px solid #d89b37;border-radius:8px;background:#60451d;color:#fff;cursor:pointer'>Download JSON instead</button><button type='button' data-capture-close style='padding:7px 11px;border:1px solid #777;border-radius:8px;background:#2a2e36;color:#fff;cursor:pointer'>Cancel</button></div>";
+  panel.innerHTML="<div style='font-weight:750;font-size:16px;margin-bottom:7px'>Dijiang roster capture</div><div data-capture-status>Turn on Sync Data in Team Picks to capture your roster.</div><div style='margin-top:9px;color:#d5c8b3;font-size:12px'>Copies roster, inventory, and equipped loadouts.</div><div style='display:flex;flex-wrap:wrap;gap:8px;margin-top:12px'><button type='button' data-capture-copy hidden style='padding:7px 11px;border:1px solid #79bd8f;border-radius:8px;background:#28633d;color:#fff;cursor:pointer'>Copy import data</button><button type='button' data-capture-download hidden style='padding:7px 11px;border:1px solid #d89b37;border-radius:8px;background:#60451d;color:#fff;cursor:pointer'>Download JSON instead</button><button type='button' data-capture-close style='padding:7px 11px;border:1px solid #777;border-radius:8px;background:#2a2e36;color:#fff;cursor:pointer'>Cancel</button></div>";
   document.documentElement.appendChild(panel);
   var statusNode=panel.querySelector("[data-capture-status]");
   var copyButton=panel.querySelector("[data-capture-copy]");
@@ -92,7 +92,7 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
   }
   function capture(payload,referenceCatalogs,operatorDetails,detailSummary){
     if(finished){return;}
-    if(!hasRoster(payload)){setStatus("The roster request completed, but its response did not contain operator data. Try re-enabling Sync Data.","#ffba7a");return;}
+    if(!hasRoster(payload)){setStatus("No roster found. Turn Sync Data off and on, then try again.","#ffba7a");return;}
     finished=true;
     restore();
     var capturedAt=new Date().toISOString();
@@ -115,15 +115,15 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
     captureFileName="endfield-skport-roster-"+capturedAt.slice(0,19).replace(/[:T]/g,"-")+".json";
     copyButton.hidden=false;
     downloadButton.hidden=false;
-    setStatus(output.operatorDetailSummary.requested>0?"Captured "+output.operatorDetailSummary.captured+" / "+output.operatorDetailSummary.requested+" operator loadouts. Copy the import data, then paste it into the optimizer.":"Roster captured. Copy the import data, then paste it into the optimizer.",output.operatorDetailSummary.captured===output.operatorDetailSummary.requested?"#8ee7a2":"#ffdf82");
+    setStatus(output.operatorDetailSummary.captured<output.operatorDetailSummary.requested?"Roster ready. Some loadouts are missing.":"Roster ready. Copy the import data to continue.",output.operatorDetailSummary.captured===output.operatorDetailSummary.requested?"#8ee7a2":"#ffdf82");
     closeButton.textContent="Close";
   }
   async function copyCapture(){
     if(!captureText){return;}
     try{
       await navigator.clipboard.writeText(captureText);
-      setStatus("Import data copied. Return to the optimizer, paste it into the SKPort import box, and preview it.","#8ee7a2");
-    }catch(error){setStatus("Clipboard access was blocked. Use Download JSON instead.","#ffba7a");}
+      setStatus("Copied. Paste the data into the optimizer.","#8ee7a2");
+    }catch(error){setStatus("Could not copy. Select Download JSON instead.","#ffba7a");}
   }
   function downloadCapture(){
     if(!captureText||!captureFileName){return;}
@@ -136,14 +136,14 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
     anchor.click();
     anchor.remove();
     setTimeout(function(){URL.revokeObjectURL(objectUrl);},1000);
-    setStatus("Roster JSON downloaded. Return to the optimizer and choose that file.","#8ee7a2");
+    setStatus("Open the downloaded JSON in the optimizer.","#8ee7a2");
   }
   function readXhr(xhr){
     try{
       if(xhr.responseType==="json"){capture(xhr.response);return;}
       if(xhr.responseType===""||xhr.responseType==="text"){capture(JSON.parse(xhr.responseText));return;}
-      setStatus("The roster response used an unsupported browser format. Use the Network-panel fallback in the optimizer.","#ffba7a");
-    }catch(error){setStatus("The roster response could not be read. Try reopening the game card.","#ffba7a");}
+      setStatus("Could not read this capture. Open Import help in the optimizer.","#ffba7a");
+    }catch(error){setStatus("Could not read your roster. Reopen the game card and try again.","#ffba7a");}
   }
   function wrappedOpen(method,url){this[requestUrlKey]=String(url);return originalOpen.apply(this,arguments);}
   function wrappedSend(){
@@ -157,7 +157,7 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
     var url=request&&typeof request==="object"&&"url" in request?request.url:request;
     var responsePromise=originalFetch.apply(this,args);
     if(!capturing&&isTarget(url)){
-      responsePromise.then(function(response){return response.clone().json();}).then(capture).catch(function(){setStatus("The roster response could not be read. Try reopening the game card.","#ffba7a");});
+      responsePromise.then(function(response){return response.clone().json();}).then(capture).catch(function(){setStatus("Could not read your roster. Reopen the game card and try again.","#ffba7a");});
     }
     return responsePromise;
   }
@@ -169,7 +169,7 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
       try{rosterResponse=await directRequest("/web/v1/game/endfield/team/user-game-data",{});}catch(error){}
       if(!hasRoster(rosterResponse)){rosterResponse=await directRequest("/web/v1/game/endfield/calculate/user-game-data",{});}
       if(!hasRoster(rosterResponse)){
-        setStatus("The helper is ready. Enable SKPort's official Sync Data option to request the roster.","#ffdf82");
+        setStatus("Turn on Sync Data to capture your roster.","#ffdf82");
         return;
       }
       var catalogResults=await Promise.allSettled([
@@ -182,7 +182,7 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
       ]);
       function catalogValue(index){return catalogResults[index].status==="fulfilled"?catalogResults[index].value:null;}
       var characterCatalog=catalogValue(0);
-      if(!characterCatalog){setStatus("The roster was found, but SKPort's character-name catalog did not load. Click inside Team Picks to retry.","#ffba7a");return;}
+      if(!characterCatalog){setStatus("Operator names did not load. Click inside Team Picks to retry.","#ffba7a");return;}
       var gameData=getUserGameData(rosterResponse);
       var calculatorData=getUserGameData(catalogValue(5));
       if(calculatorData&&gameData.roleId!=null&&gameData.serverId!=null&&calculatorData.roleId===gameData.roleId&&calculatorData.serverId===gameData.serverId){
@@ -203,13 +203,13 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
             if(getUserChar(detailResponse)){operatorDetails[index]=detailResponse;}
           }catch(error){}
           completed+=1;
-          setStatus("Capturing equipped loadouts "+completed+" / "+owned.length+"…","#ffdf82");
+          setStatus("Capturing loadouts "+completed+" / "+owned.length+"…","#ffdf82");
         }
       }
       await Promise.all(Array.from({length:Math.min(3,owned.length)},worker));
       var capturedDetails=operatorDetails.filter(Boolean);
       capture(rosterResponse,{characters:characterCatalog,weapons:catalogValue(1),equipment:catalogValue(2),tacticalItems:catalogValue(3),materials:catalogValue(4)},capturedDetails,{requested:owned.length,captured:capturedDetails.length});
-    }catch(error){setStatus("The helper is ready. Enable or re-enable Sync Data; the response will be captured when SKPort requests it.","#ffdf82");}
+    }catch(error){setStatus("Turn on Sync Data. If it is already on, turn it off and on again.","#ffdf82");}
     finally{if(!finished){capturing=false;}}
   }
   function scheduleDirectCapture(){
@@ -247,7 +247,7 @@ const SKPORT_CAPTURE_SOURCE = String.raw`(function(){
       directRequest=officialModule[getExport];
       document.addEventListener("click",scheduleDirectCapture,true);
       await runDirectCapture();
-    }catch(error){setStatus("The helper is listening. Enable or re-enable SKPort's official Sync Data option.","#ffdf82");}
+    }catch(error){setStatus("Turn on Sync Data. If it is already on, turn it off and on again.","#ffdf82");}
   }
   window.fetch=wrappedFetch;
   xhrPrototype.open=wrappedOpen;

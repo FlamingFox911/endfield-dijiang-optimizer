@@ -189,10 +189,10 @@ describe("App", () => {
   it("opts into cabin schedules and preserves overnight times and Shift B pins when toggled off", async () => {
     seedDraft(["ember", "chen-qianyu"]);
     const first = render(<App />);
-    const toggle = await screen.findByRole("checkbox", { name: "Cabin shift rotation (A/B)" });
+    await userEvent.click(await screen.findByRole("tab", { name: "Dijiang" }));
+    const toggle = screen.getByRole("checkbox", { name: "Cabin shift rotation (A/B)" });
     expect(toggle).not.toBeChecked();
-    expect(toggle.closest(".toolbarGrid")).toBe(screen.getByRole("checkbox", { name: /Max facilities overlay/ }).closest(".toolbarGrid"));
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    expect(toggle.closest(".facilitySettings")).toBe(screen.getByRole("checkbox", { name: /Max facilities overlay/ }).closest(".facilitySettings"));
     expect(screen.queryByRole("article", { name: "Cabin shift schedules" })).not.toBeInTheDocument();
     await userEvent.click(toggle);
     expect(screen.getByRole("article", { name: "Cabin shift schedules" })).toBeInTheDocument();
@@ -213,8 +213,8 @@ describe("App", () => {
     expect(screen.getByText("Shift B pin saved; inactive while rotation is off.")).toBeInTheDocument();
     first.unmount();
     render(<App />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Dijiang" }));
     await userEvent.click(await screen.findByRole("checkbox", { name: "Cabin shift rotation (A/B)" }));
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
     expect(screen.getByLabelText("Manufacturing Cabin 1 Shift A start")).toHaveValue("20:00");
     expect(screen.getByRole("combobox", { name: /^Shift for / })).toHaveValue("B");
     await userEvent.click(screen.getByRole("button", { name: "Swap Manufacturing Cabin 1 shift hours" }));
@@ -239,8 +239,8 @@ describe("App", () => {
     draft.facilities.receptionRoom.enabled = false;
     localStorage.setItem("endfield-dijiang-optimizer:draft", JSON.stringify(draft));
     const first = render(<App />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Dijiang" }));
     await userEvent.click(await screen.findByRole("checkbox", { name: "Cabin shift rotation (A/B)" }));
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Shift schedule mode" }), "fixed");
     for (const _ of ids) await userEvent.click(screen.getByRole("button", { name: "Add hard assignment" }));
     const saved = JSON.parse(localStorage.getItem("endfield-dijiang-optimizer:draft")!);
@@ -253,7 +253,7 @@ describe("App", () => {
     first.unmount();
     render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
     expect(screen.getAllByRole("combobox", { name: /^Shift for / }).map((select) => (select as HTMLSelectElement).value))
       .toEqual(shifts);
     await userEvent.click(screen.getByRole("button", { name: "Optimize" }));
@@ -279,8 +279,8 @@ describe("App", () => {
     draft.facilities.manufacturingCabins[0].level = 3;
     localStorage.setItem("endfield-dijiang-optimizer:draft", JSON.stringify(draft));
     const { container } = render(<App />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Dijiang" }));
     await userEvent.click(await screen.findByRole("checkbox", { name: "Cabin shift rotation (A/B)" }));
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
     for (let index = 0; index < 3; index += 1) {
       await userEvent.click(screen.getByRole("button", { name: "Add hard assignment" }));
       const row = container.querySelectorAll<HTMLElement>(".hardAssignmentRow")[index]!;
@@ -303,7 +303,7 @@ describe("App", () => {
     seedDraft(["ember", "chen-qianyu"]);
     const first = render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
     await userEvent.click(screen.getByRole("button", { name: "Add hard assignment" }));
     const goalSelect = screen.getByRole("combobox", { name: /^Work-time goal for / });
     expect(goalSelect).toHaveValue("placement_only");
@@ -319,7 +319,7 @@ describe("App", () => {
     first.unmount();
     render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
     const restored = screen.getByRole("combobox", { name: /^Work-time goal for / });
     expect(restored).toHaveValue("maximize");
     await userEvent.selectOptions(restored, "minimum");
@@ -352,7 +352,7 @@ describe("App", () => {
     responses.set("/roster/latest.json", update);
 
     const firstRender = render(<App />);
-    expect(await screen.findByText("Catalog sync added 1 operator: Sync Test.")).toBeInTheDocument();
+    expect(await screen.findByText("Catalog updated with 1 operator.")).toBeInTheDocument();
     firstRender.unmount();
 
     responses.set("/roster/latest.json", {
@@ -362,7 +362,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
 
-    expect(screen.queryByText("Catalog sync added 1 operator: Sync Test.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Catalog updated with 1 operator.")).not.toBeInTheDocument();
   });
 
   it("announces only entries added since the previous live overlay", async () => {
@@ -371,7 +371,7 @@ describe("App", () => {
 
     const firstRender = render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
-    expect(screen.queryByText(/Catalog sync added/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Catalog updated with/)).not.toBeInTheDocument();
     firstRender.unmount();
 
     const secondOperator = {
@@ -386,9 +386,12 @@ describe("App", () => {
     });
     render(<App />);
 
-    expect(await screen.findByText("Catalog sync added 1 operator: Second Sync Test.")).toBeInTheDocument();
-    expect(screen.queryByText(/Catalog sync added 2 operators/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Expanded the draft with/)).not.toBeInTheDocument();
+    const notice = await screen.findByRole("region", { name: "Catalog updated with 1 operator." });
+    const operatorName = within(notice).getByText("Second Sync Test", { selector: "li" });
+    expect(operatorName).not.toBeVisible();
+    await userEvent.click(within(notice).getByText("More details"));
+    expect(operatorName).toBeVisible();
+    expect(within(notice).queryByText("Sync Test", { selector: "li" })).not.toBeInTheDocument();
   });
 
   it("renders normal facilities beside staffed A/B cards with a mixed summary", async () => {
@@ -417,7 +420,7 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Manufacturing Cabin 1 · Shift A" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Manufacturing Cabin 1 · Shift B" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /Control Nexus · Shift/ })).not.toBeInTheDocument();
-    expect(screen.getByText("1 normal · 2 shifts planned")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Expected production" })).toBeVisible();
   });
 
   it("uses an existing draft to avoid replaying legacy sync additions", async () => {
@@ -429,7 +432,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
 
-    expect(screen.queryByText(/Catalog sync added/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Catalog updated with/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Expanded the draft with/)).not.toBeInTheDocument();
   });
 
@@ -505,7 +508,8 @@ describe("App", () => {
     });
 
     const completedDialog = screen.getByRole("dialog", { name: "Optimization progress" });
-    expect(within(completedDialog).getByRole("status")).toHaveTextContent("Optimization complete. Your results are ready.");
+    expect(within(completedDialog).queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(within(completedDialog).getByRole("status")).toHaveTextContent("Your assignment plan is ready.");
     expect(within(completedDialog).getByText("42,000")).toBeInTheDocument();
     expect(within(completedDialog).getByText("1,234")).toBeInTheDocument();
     expect(within(completedDialog).getByText("0:05")).toBeInTheDocument();
@@ -519,8 +523,8 @@ describe("App", () => {
     await userEvent.click(within(completedDialog).getByRole("button", { name: "View results" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Optimization progress" })).not.toBeInTheDocument();
-      expect(screen.getByText("Why this wins")).toBeInTheDocument();
-      expect(screen.getByText("Total score (pts)")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Results" })).toBeInTheDocument();
+      expect(screen.getByText(/Total score \(pts\)/i)).not.toBeVisible();
     });
 
     const roomHeading = screen.getAllByText("Manufacturing Cabin 1").find((element) => element.closest(".resultCard"));
@@ -633,7 +637,7 @@ describe("App", () => {
     await userEvent.click(screen.getByRole("button", { name: "View results" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Why this wins")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Results" })).toBeInTheDocument();
     });
 
     expect(screen.queryByText("No recipe selected")).not.toBeInTheDocument();
@@ -695,34 +699,26 @@ describe("App", () => {
     expect(portrait).not.toHaveAttribute("referrerpolicy");
   });
 
-  it("uses clearer workspace and catalog labels", async () => {
+  it("exposes four workspaces and keeps game and catalog status in the header", async () => {
     responses.set("/roster/latest.json", createTestLiveRosterUpdate());
     render(<App />);
 
     await screen.findByText("Endfield Dijiang Optimizer");
 
-    expect(screen.getByRole("tab", { name: /Edit roster/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Plan base/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /View results/i })).toBeInTheDocument();
-    expect(screen.getAllByText("Owned operators").length).toBeGreaterThan(0);
-    expect(screen.getByText("Catalog sync")).toBeInTheDocument();
-    expect(screen.getByText("Game version")).toBeInTheDocument();
-    expect(screen.getByText("Test Version")).toBeInTheDocument();
-    expect(screen.getByText("Operators")).toBeInTheDocument();
-    expect(screen.getByText("Roster import")).toBeInTheDocument();
-    expect(screen.getByText("Recipes")).toBeInTheDocument();
-    expect(screen.queryByText("Catalog")).not.toBeInTheDocument();
-    expect(screen.queryByText("Snapshot")).not.toBeInTheDocument();
-    expect(screen.queryByText("Source refs")).not.toBeInTheDocument();
-    expect(screen.queryByText("Known data gaps")).not.toBeInTheDocument();
-    expect(screen.queryByText("Search effort")).not.toBeInTheDocument();
-    expect(screen.queryByText("Optimization profile")).not.toBeInTheDocument();
+    const tabs = within(screen.getByRole("tablist", { name: "Workspaces" })).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Roster", "Dijiang", "Objectives", "Results"]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    const header = within(screen.getByRole("banner"));
+    expect(header.getByText("Game version")).toBeInTheDocument();
+    expect(header.getByText("Test Version")).toBeInTheDocument();
+    expect(header.getByText("Catalog")).toBeInTheDocument();
+    expect(header.getByRole("button", { name: "Optimize" })).toBeInTheDocument();
+    expect(header.getByRole("button", { name: "Recommend unlocks" })).toBeInTheDocument();
 
-    const headerStats = screen.getByText("Catalog sync").closest(".heroStats");
-    expect(headerStats).not.toBeNull();
-    expect(headerStats).toHaveTextContent("Owned operators");
-    expect(headerStats).toHaveTextContent("Recipes");
-    expect(headerStats?.children).toHaveLength(6);
+    tabs[0]!.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(tabs[2]).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "Objectives" })).toBeInTheDocument();
   });
 
   it.each(["fast", "custom", "thorough"])("replaces saved %s settings with exact search and keeps it after roster edits", async (profile) => {
@@ -754,6 +750,7 @@ describe("App", () => {
       type: "start-optimization",
       searchConfig: expect.objectContaining({ maxVisitedNodes: null, maxBranchCandidatesPerSlot: null }),
     }));
+    expect(screen.getByRole("progressbar", { name: "Optimization in progress" })).toBeVisible();
     expect(screen.queryByText("Search speed")).not.toBeInTheDocument();
     expect(screen.queryByText("Search status")).not.toBeInTheDocument();
     expect(screen.queryByText("Control teams finished")).not.toBeInTheDocument();
@@ -769,6 +766,7 @@ describe("App", () => {
       type: "start-recommendations",
       scenario: expect.objectContaining({ options: expect.objectContaining({ optimizationProfile: "exhaustive" }) }),
     }));
+    expect(screen.getByRole("progressbar", { name: "Recommendations in progress" })).toBeVisible();
     act(() => workerInstances[1]!.emit({
       type: "recommendations-progress", runId: 2,
       progress: {
@@ -812,7 +810,7 @@ describe("App", () => {
     expect(within(dialog).getByText("Candidates")).toBe(candidatesLabel);
     expect(candidatesLabel.parentElement).toHaveTextContent("1 / 2");
     expect(dialog.querySelectorAll(".modalStats > div")).toHaveLength(statCount);
-    expect(within(dialog).getByRole("status")).toHaveTextContent("Evaluating unlock candidates");
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Comparing upgrades with your current plan.");
     act(() => workerInstances[0]!.emit({
       type: "recommendations-progress", runId: 1,
       progress: { ...summary, phase: "Searching unlock 2 of 2", assignmentSearch: { ...search, visitedNodes: 0 } },
@@ -857,8 +855,10 @@ describe("App", () => {
 
     await screen.findByText("Endfield Dijiang Optimizer");
 
-    expect(screen.getByText(/Level and promotion are used to estimate what it takes to unlock the next Base Skill rank/i)).toBeInTheDocument();
-    expect(screen.getByText(/Base Skill unlocks depend on meeting the prerequisite level, reaching the required Elite tier, and then unlocking the skill itself/i)).toBeInTheDocument();
+    const skillHelp = screen.getByText(/Level and promotion determine which upgrades/i);
+    expect(skillHelp).not.toBeVisible();
+    await userEvent.click(screen.getByText("How Base Skill upgrades work"));
+    expect(skillHelp).toBeVisible();
   });
 
   it("shows help popovers immediately on hover and focus", async () => {
@@ -866,19 +866,20 @@ describe("App", () => {
 
     await screen.findByText("Endfield Dijiang Optimizer");
 
+    await userEvent.click(screen.getByRole("tab", { name: "Objectives" }));
     const demandHelp = screen.getByRole("button", {
-      name: /Controls which long-run outputs the score model favors/i,
+      name: /Choose which outputs to prioritize/i,
     });
 
     fireEvent.mouseEnter(demandHelp);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Balanced keeps a general objective.");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Balanced considers all outputs.");
     fireEvent.mouseLeave(demandHelp);
     await waitFor(() => {
       expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
     });
 
     fireEvent.focus(demandHelp);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Projected outputs remain raw units per hour.");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Custom lets you set your own priorities.");
   });
 
   it("renders Base Skill icons in the roster, operator editor, and recommendations", async () => {
@@ -1041,7 +1042,7 @@ describe("App", () => {
     expect(operatorNames.indexOf("Ember")).toBeLessThan(operatorNames.indexOf("Gilberta"));
     expect(operatorNames.indexOf("Gilberta")).toBeLessThan(operatorNames.indexOf("Tangtang"));
 
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
     const plannerPanel = requireHtmlElement(screen.getByText("Dijiang layout").closest(".plannerPanel"));
     const facilityHeadings = within(plannerPanel).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
     expect(facilityHeadings.slice(0, 5)).toEqual([
@@ -1150,7 +1151,7 @@ describe("App", () => {
     render(<App />);
 
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
 
     const plannerPanel = requireHtmlElement(screen.getByText("Dijiang layout").closest(".plannerPanel"));
     const controlNexusCard = requireHtmlElement(within(plannerPanel).getByText("Control Nexus").closest(".plannerRoomCard"));
@@ -1162,7 +1163,7 @@ describe("App", () => {
     render(<App />);
 
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
 
     const plannerPanel = requireHtmlElement(screen.getByText("Dijiang layout").closest(".plannerPanel"));
     const manufacturingCard = requireHtmlElement(within(plannerPanel).getByText("Manufacturing Cabin 2").closest(".plannerRoomCard"));
@@ -1180,7 +1181,7 @@ describe("App", () => {
     fireEvent.change(levelInput, { target: { value: "3" } });
     await userEvent.selectOptions(within(manufacturingCard).getAllByRole("combobox")[0] as HTMLSelectElement, "advanced-cognitive-carrier");
 
-    const warningLink = screen.getByText(/Manufacturing Cabin 2 is saved for later and will stay inactive until your Control Nexus unlocks it/i);
+    const warningLink = screen.getByText(/Manufacturing Cabin 2 is locked/i);
     expect(enabledToggle).toHaveClass("validationTargetWarning");
 
     await userEvent.click(warningLink);
@@ -1189,9 +1190,16 @@ describe("App", () => {
       expect(enabledToggle).toHaveAttribute("data-warning-target", "flash");
     });
 
+    await userEvent.click(screen.getByRole("tab", { name: "Objectives" }));
     await userEvent.click(screen.getByRole("button", { name: "Optimize" }));
-    expect(screen.getByRole("dialog", { name: "Proceed with warnings" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Proceed" }));
+    const confirmation = screen.getByRole("dialog", { name: "Proceed with warnings" });
+    await userEvent.click(within(confirmation).getByRole("link", { name: /Manufacturing Cabin 2 is locked/i }));
+    expect(confirmation).not.toBeInTheDocument();
+    const enabledField = screen.getByRole("tabpanel", { name: "Dijiang" }).querySelector("#validation-target-mfg-2-enabled");
+    await waitFor(() => expect(enabledField).toHaveFocus());
+
+    await userEvent.click(screen.getByRole("button", { name: "Optimize" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Proceed with warnings" })).getByRole("button", { name: "Proceed" }));
 
     await waitFor(() => {
       expect(workerInstances[0]!.postMessage).toHaveBeenCalledTimes(1);
@@ -1210,7 +1218,7 @@ describe("App", () => {
     const firstSkillSelect = container.querySelector(".editorSkillGrid .skillCard select") as HTMLSelectElement;
 
     expect(selectedOperator).toBeTruthy();
-    expect(screen.getByText(/does not count as owned until you enable the toggle/i)).toBeInTheDocument();
+    expect(screen.getByText(/Mark this operator as owned to include them in plans/i)).toBeInTheDocument();
     expect(levelInput).not.toBeDisabled();
     expect(promotionSelect).not.toBeDisabled();
     expect(firstSkillSelect).not.toBeDisabled();
@@ -1225,8 +1233,7 @@ describe("App", () => {
     });
 
     const rosterEntry = workerInstances[0]!.postMessage.mock.calls[0]![0].scenario.roster.find((entry: { operatorId: string }) => entry.operatorId === selectedOperator!.id);
-    const statusCard = requireHtmlElement(screen.getByText("Status").closest("article"));
-    expect(within(statusCard).getByText("Unowned")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Owned" })).not.toBeChecked();
     expect(rosterEntry).toMatchObject({
       operatorId: selectedOperator!.id,
       owned: false,
@@ -1365,7 +1372,7 @@ describe("App", () => {
     await userEvent.click(screen.getByRole("button", { name: "View results" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Why this wins")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Results" })).toBeInTheDocument();
     });
 
     const resultHeadings = screen.getAllByRole("heading", { level: 3 })
@@ -1381,7 +1388,12 @@ describe("App", () => {
     ]);
   });
 
-  it.each([[0.003, "+3"], [0.0001, "+<1"], [0, "0"], [-0.003, "-3"]] as const)("shows a score gain of %s accurately on unlock cards", async (scoreDelta, displayedGain) => {
+  it.each([
+    [0.003, "+3", 1.7, "+0.10/hr"],
+    [0.0001, "+<1", 1.604, "+<0.01/hr"],
+    [0, "0", 1.6, null],
+    [-0.003, "-3", 1.596, "-<0.01/hr"],
+  ] as const)("shows a score gain of %s on collapsed unlock cards", async (scoreDelta, displayedGain, after, outputGain) => {
     render(<App />);
 
     await screen.findByText("Endfield Dijiang Optimizer");
@@ -1421,7 +1433,7 @@ describe("App", () => {
                 unlockHint: "test",
               },
               scoreDelta,
-              projectedOutputChanges: [{ productKind: "operator_exp", before: 1.6, after: 1.7 }],
+              projectedOutputChanges: outputGain ? [{ productKind: "operator_exp", before: 1.6, after }] : [],
               roi: 1,
               estimatedDaysToUnlock: 1,
               notes: [],
@@ -1432,7 +1444,8 @@ describe("App", () => {
     });
 
     const completedDialog = screen.getByRole("dialog", { name: "Recommendation progress" });
-    expect(within(completedDialog).getByRole("status")).toHaveTextContent("Recommendations complete. Your results are ready.");
+    expect(within(completedDialog).queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(within(completedDialog).getByRole("status")).toHaveTextContent("Your upgrade recommendations are ready.");
     expect(within(completedDialog).getByText("1 / 1")).toBeInTheDocument();
     expect(within(completedDialog).getByText(displayedGain)).toBeInTheDocument();
     expect(within(completedDialog).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
@@ -1444,11 +1457,14 @@ describe("App", () => {
       expect(screen.getByText("Next unlocks")).toBeInTheDocument();
     });
     const card = requireHtmlElement(screen.getByText("Blade Critique").closest(".resultCard"));
-    expect(within(card).getByText("Score gain (pts)")).toBeInTheDocument();
-    expect(within(card).getByText(displayedGain)).toBeInTheDocument();
-    expect(within(card).getByText(`${displayedGain} pts`)).toBeInTheDocument();
-    expect(within(card).getByText("Operator Exp: 1.60 → 1.70 units/hr (+0.10/hr)")).toBeInTheDocument();
-    const baselineMetric = requireHtmlElement(screen.getByText("Baseline score (pts)").closest(".resultMetric"));
+    expect(within(card).getByText(`${displayedGain} pts`)).toBeVisible();
+    expect(within(card).getByText("Score gain")).toBeVisible();
+    expect(within(card).getByText("Gain per effort (pts)")).not.toBeVisible();
+    if (outputGain) {
+      expect(within(card).getByText(`Operator Exp ${outputGain}`)).toBeVisible();
+      expect(within(card).getByText(`Operator Exp: 1.60 → ${after.toFixed(2)} units/hr (${outputGain})`)).not.toBeVisible();
+    }
+    const baselineMetric = requireHtmlElement(screen.getByText(/Baseline score \(pts\):/).closest("p"));
     expect(within(baselineMetric).getByText("1,000")).toBeInTheDocument();
   });
 
@@ -1545,6 +1561,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
 
+    await userEvent.click(screen.getByText("Scenario", { selector: "summary" }));
     await userEvent.click(screen.getByRole("button", { name: "Export JSON" }));
 
     expect(createObjectUrl).toHaveBeenCalledTimes(1);
@@ -1558,8 +1575,12 @@ describe("App", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Sync SKPort roster" }));
     const dialog = screen.getByRole("dialog", { name: "Sync SKPort roster" });
-    expect(within(dialog).getByText("Back up your current scenario first.")).toBeInTheDocument();
-    expect(within(dialog).getByText(/does not read or save request headers, cookies, passwords, or account tokens/i)).toBeInTheDocument();
+    expect(within(dialog).getByText("Back up your plan before importing.")).toBeInTheDocument();
+    expect(within(dialog).getByText(/HAR files may contain account tokens/i)).toBeVisible();
+    const importHelp = within(dialog).getByText(/runs in your browser and ignores account tokens/i);
+    expect(importHelp).not.toBeVisible();
+    await userEvent.click(within(dialog).getByText("Import help"));
+    expect(importHelp).toBeVisible();
     const bookmarklet = within(dialog).getByRole("link", { name: "SKPort roster capture bookmarklet" });
     expect(bookmarklet.getAttribute("href")).toMatch(/^javascript:/);
     expect(bookmarklet.getAttribute("href")).toContain("/game/endfield/team/user-game-data");
@@ -1607,9 +1628,9 @@ describe("App", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Sync SKPort roster" })).not.toBeInTheDocument();
-      expect(screen.getByRole("tab", { name: /Edit roster/i })).toHaveTextContent("1 owned");
+      expect(screen.getByRole("tabpanel", { name: "Roster" })).toHaveTextContent("1 owned");
     });
-    expect(screen.getByText(/Imported 1 matched operator from SKPort/i)).toBeInTheDocument();
+    expect(screen.getByText(/Imported 1 operator from SKPort/i)).toBeInTheDocument();
     const savedDraft = JSON.parse(localStorage.getItem("endfield-dijiang-optimizer:draft") ?? "{}");
     expect(savedDraft.rosterImport).toMatchObject({ provider: "skport", completeRoster: true });
     expect(savedDraft.roster.find((entry: { operatorId: string }) => entry.operatorId === "chen-qianyu")).toMatchObject({
@@ -1641,7 +1662,7 @@ describe("App", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Sync SKPort roster" })).not.toBeInTheDocument();
-      expect(screen.getByRole("tab", { name: /Edit roster/i })).toHaveTextContent("1 owned");
+      expect(screen.getByRole("tabpanel", { name: "Roster" })).toHaveTextContent("1 owned");
     });
     expect(screen.queryByText("Material quantities must be nonnegative safe integers with unique item ids.")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Optimize" })).toBeEnabled();
@@ -1742,7 +1763,7 @@ describe("App", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("Import requires a JSON file.")).toBeInTheDocument();
+      expect(screen.getByText("Choose a scenario JSON file.")).toBeInTheDocument();
     });
     expect(textSpy).not.toHaveBeenCalled();
   });
@@ -1765,7 +1786,7 @@ describe("App", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText(/Import file is too large/i)).toBeInTheDocument();
+      expect(screen.getByText(/Choose a scenario file up to/i)).toBeInTheDocument();
     });
     expect(textSpy).not.toHaveBeenCalled();
   });
@@ -1809,10 +1830,11 @@ describe("App", () => {
     });
   });
 
-  it("sends the selected demand profile and priority recipe to optimization runs", async () => {
+  it("keeps edited objectives when switching workspaces and uses them for optimization", async () => {
     render(<App />);
     await screen.findByText("Endfield Dijiang Optimizer");
 
+    await userEvent.click(screen.getByRole("tab", { name: "Objectives" }));
     await userEvent.selectOptions(getDemandProfileSelect(), "custom");
     await waitFor(() => {
       expect(screen.getByText("Custom demand weights")).toBeInTheDocument();
@@ -1825,6 +1847,7 @@ describe("App", () => {
       target: { value: "2.25" },
     });
     await userEvent.selectOptions(getPriorityRecipeSelect(), "arms-inspector");
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
     await userEvent.click(screen.getByRole("button", { name: "Optimize" }));
 
     await waitFor(() => {
@@ -1872,7 +1895,7 @@ describe("App", () => {
     render(<App />);
 
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
 
     await waitFor(() => {
       expect(screen.getByText("Manufacturing Cabin 2")).toBeInTheDocument();
@@ -1916,7 +1939,7 @@ describe("App", () => {
     const { container } = render(<App />);
 
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
 
     const addButton = screen.getByRole("button", { name: "Add hard assignment" });
     await userEvent.click(addButton);
@@ -1960,7 +1983,7 @@ describe("App", () => {
     const { container } = render(<App />);
 
     await screen.findByText("Endfield Dijiang Optimizer");
-    await userEvent.click(screen.getByRole("tab", { name: /Plan base/i }));
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
 
     const addButton = screen.getByRole("button", { name: "Add hard assignment" });
     await userEvent.click(addButton);

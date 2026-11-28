@@ -11,10 +11,7 @@ interface Props {
 export function ShiftRotationControls({ scenario, rooms, onChange, onModeChange }: Props) {
   const automatic = scenario.options.shiftRotation?.scheduleMode !== "fixed";
   return <article className="roomCard shiftRotationCard" aria-label="Cabin shift schedules">
-    <div className="panelHeader">
-      <div><p className="eyebrow">Cabin: Auto-Rotate</p><h3>Shift schedules</h3></div>
-      <span className="miniStat">Up to two teams per cabin</span>
-    </div>
+    <h3>Shift schedules</h3>
     <label className="plannerCell">
       <span>Schedule mode</span>
       <select aria-label="Shift schedule mode" value={automatic ? "optimized" : "fixed"}
@@ -23,14 +20,15 @@ export function ShiftRotationControls({ scenario, rooms, onChange, onModeChange 
         <option value="fixed">Use my fixed shift times</option>
       </select>
     </label>
-    <p className="subtle">Shift times use whole hours. Hourly handoffs can leave some downtime or extra rest; forecasts still show actual work and recovery time.</p>
-    <p className="subtle">Both shifts need operators. A facility with only one team uses normal operation instead, so results can mix normal facilities and A/B shifts.</p>
-    {automatic ? <>
-      <p>Optimize searches team assignments and complementary daily work windows together. Stronger teams can work longer while the other team covers their recovery. Each operator has one placement across the entire base, with up to 30 distinct operators at maximum facilities.</p>
-      <p className="subtle">Recommended times appear on the result cards. Mood carries across days. This searches the daily Auto-Rotate schedule; repeated manual swaps within a day are not modeled. The best plan found is an estimate, not a proven global optimum.</p>
-    </> : <>
-    <p>Set Shift A’s start and end in the game’s schedule clock. Shift B covers the remaining hours. Optimize assigns separate operators to both teams, with each operator used once across the plan.</p>
-    <p className="subtle">Defaults: A 00:00–12:00, B 12:00–00:00. Overnight shifts are supported. Mood forecasts include recovery between shifts; short rest windows can still cause downtime.</p>
+    <p>{automatic ? "The planner will suggest teams and hours." : "Set Shift A. Shift B covers the remaining hours."}</p>
+    <details className="moreDetails">
+      <summary>How shifts work</summary>
+      <div className="detailsBody">
+        <p>A room rotates when both shifts have a team. With one team, it runs normally and rests as needed.</p>
+        <p>Shifts use whole hours, can run overnight, and account for Mood and rest. The planner checks the daily rotation and estimates a plan for automatic schedules.</p>
+      </div>
+    </details>
+    {!automatic && <>
     <div className="shiftScheduleList">
       {rooms.map((room) => {
         const schedule = scenario.options.shiftRotation?.schedules?.[room.id] ?? DEFAULT_SHIFT_SCHEDULE;
