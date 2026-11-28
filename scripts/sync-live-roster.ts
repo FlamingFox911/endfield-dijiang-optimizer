@@ -22,6 +22,7 @@ import {
   buildSkportRoster,
   fetchSkportRosterSource,
   SKPORT_WIKI_URL,
+  type SkportRefreshContext,
   type SkportRosterSourceData,
 } from "./sync-skport-roster";
 import { evaluateLiveRosterDeployment } from "./evaluate-live-roster-update";
@@ -709,6 +710,7 @@ export function buildOfficialPrimaryLiveRosterUpdate(
   generatedAt = new Date().toISOString(),
   sourceBaseUrl = DEFAULT_SOURCE_BASE_URL,
   knownOperatorIds: ReadonlySet<string> = new Set(),
+  refresh?: SkportRefreshContext,
 ): LiveRosterUpdateDocument {
   const supplementalUpdate = supplementalData
     ? buildLiveRareResourceSupplement(supplementalData, generatedAt, sourceBaseUrl)
@@ -717,6 +719,7 @@ export function buildOfficialPrimaryLiveRosterUpdate(
     officialData,
     generatedAt,
     knownOperatorIds,
+    refresh,
   );
   const operators = official.operators;
   const promotionOverrides = official.promotionOverrides;
@@ -724,8 +727,9 @@ export function buildOfficialPrimaryLiveRosterUpdate(
   const assets = supplementalUpdate?.assets ?? [];
   const warnings = [
     ...official.warnings,
-    ...(supplementalUpdate?.warnings ?? []),
+    ...(refresh ? [] : supplementalUpdate?.warnings ?? []),
   ];
+  supplementalUpdate?.warnings.forEach((warning) => refresh?.report(`Deferred recipe update: ${warning}`));
   return {
     schemaVersion: 1,
     generatedAt,
@@ -768,6 +772,7 @@ function createEmptyUpdate(error: unknown, generatedAt = new Date().toISOString(
 export async function optimizeLiveRosterPortraits(
   update: LiveRosterUpdateDocument,
   outputPath: string,
+  publishedUrl?: string,
 ): Promise<LiveRosterUpdateDocument> {
   if (update.operators.length === 0) {
     return update;
@@ -782,6 +787,10 @@ export async function optimizeLiveRosterPortraits(
   for (let index = 0; index < update.operators.length; index += 5) {
     operators.push(...await Promise.all(update.operators.slice(index, index + 5).map(async (operator) => {
       const sourcePortrait = operator.images.find((image) => image.kind === "portrait");
+      if (publishedUrl && sourcePortrait?.path.startsWith("roster/portraits/")) {
+        await restorePublishedPortraits([operator], portraitDirectory, publishedUrl);
+        return operator;
+      }
       if (!sourcePortrait?.path.startsWith("https://")) {
         throw new Error(`Operator '${operator.name}' has no remote portrait to optimize.`);
       }
@@ -823,6 +832,80 @@ interface PublicationOptions {
   allowFallback?: boolean;
 }
 
+async function restorePublishedPortraits(
+  operators: readonly OperatorDefinition[],
+  portraitDirectory: string,
+  publishedUrl: string,
+): Promise<void> {
+  const appRoot = new URL("../", publishedUrl);
+  await fs.mkdir(portraitDirectory, { recursive: true });
+  await Promise.all(operators.map(async (operator) => {
+    for (const portrait of operator.images) {
+      const match = /^roster\/portraits\/[a-z0-9]+(?:-[a-z0-9]+)*-([a-f0-9]{12})\.webp$/.exec(portrait.path);
+      if (!match) {
+        throw new Error(`Published operator '${operator.name}' has no restorable optimized portrait.`);
+      }
+      const response = await fetchWithRetry(new URL(portrait.path, appRoot).href);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+      if (digest !== match[1]) {
+        throw new Error(`Published portrait for '${operator.name}' failed its content hash check.`);
+      }
+      await fs.writeFile(path.join(portraitDirectory, path.basename(portrait.path)), bytes);
+    }
+  }));
+}
+
+export function retainPublishedCatalogEntries(
+  candidate: LiveRosterUpdateDocument,
+  published: LiveRosterUpdateDocument,
+  report: (message: string) => void,
+): LiveRosterUpdateDocument {
+  // Recipe icons use the upstream item ID in their path, which survives an English rename.
+  const recipeRenames = new Map<string, string>();
+  const publishedRecipeAssetIds = new Map(published.assets.map((asset) => [asset.path, asset.id]));
+  const publishedRecipeIds = new Set(published.recipes.map(({ id }) => id));
+  for (const recipe of candidate.recipes) {
+    const asset = candidate.assets.find(({ id }) => id === `material-${recipe.id}-icon`);
+    const previousId = asset && publishedRecipeAssetIds.get(asset.path)?.match(/^material-(.+)-icon$/)?.[1];
+    if (previousId && previousId !== recipe.id && publishedRecipeIds.has(previousId)) {
+      recipeRenames.set(recipe.id, previousId);
+      report(`Preserved recipe ID '${previousId}' after upstream rename to '${recipe.name}'.`);
+    }
+  }
+  const recipes = candidate.recipes.map((recipe) => ({ ...recipe, id: recipeRenames.get(recipe.id) ?? recipe.id }));
+  const renamedAssetIds = new Map(Array.from(recipeRenames, ([from, to]) => [`material-${from}-icon`, `material-${to}-icon`]));
+  const assets = candidate.assets.map((asset) => ({ ...asset, id: renamedAssetIds.get(asset.id) ?? asset.id }));
+  const operatorIds = new Set(candidate.operators.map(({ id }) => id));
+  const retainedOperators = published.operators.filter(({ id }) => !operatorIds.has(id));
+  const retainedOperatorIds = new Set(retainedOperators.map(({ id }) => id));
+  const recipeIds = new Set(recipes.map(({ id }) => id));
+  const retainedRecipes = published.recipes.filter(({ id }) => !recipeIds.has(id));
+  const assetIds = new Set(assets.map(({ id }) => id));
+  const retainedAssets = published.assets.filter(({ id }) =>
+    !assetIds.has(id) && retainedRecipes.some((recipe) => id === `material-${recipe.id}-icon`));
+  const publishedIds = new Set(published.operators.map(({ id }) => id));
+  for (const entry of [...retainedOperators, ...retainedRecipes]) report(`Retained published entry: ${entry.name}`);
+  for (const entry of candidate.operators) {
+    if (!publishedIds.has(entry.id)) report(`Added operator: ${entry.name}`);
+  }
+  for (const entry of recipes) {
+    if (!publishedRecipeIds.has(entry.id)) report(`Added recipe: ${entry.name}`);
+  }
+  const next = {
+    ...candidate,
+    operators: [...candidate.operators, ...retainedOperators],
+    promotionOverrides: [
+      ...candidate.promotionOverrides,
+      ...published.promotionOverrides.filter(({ operatorId }) => retainedOperatorIds.has(operatorId)),
+    ],
+    recipes: [...recipes, ...retainedRecipes],
+    assets: [...assets, ...retainedAssets],
+    pendingOperators: candidate.pendingOperators?.filter(({ id }) => !retainedOperatorIds.has(id)),
+  };
+  return { ...next, contentHash: createLiveCatalogContentHash(next) };
+}
+
 export async function finalizeLiveRosterUpdate(
   candidate: LiveRosterUpdateDocument,
   outputPath: string,
@@ -836,7 +919,7 @@ export async function finalizeLiveRosterUpdate(
     } else if (options.publishedUrl && candidate.warnings.length > 0) {
       throw new Error(`Cannot publish an initial catalog with warnings: ${candidate.warnings.join(" | ")}`);
     }
-    return parseLiveRosterUpdate(await optimizeLiveRosterPortraits(candidate, outputPath));
+    return parseLiveRosterUpdate(await optimizeLiveRosterPortraits(candidate, outputPath, options.publishedUrl));
   } catch (error) {
     const { published, publishedUrl, allowFallback } = options;
     if (!allowFallback || !published || !publishedUrl) {
@@ -845,25 +928,8 @@ export async function finalizeLiveRosterUpdate(
     // Never relabel an already unhealthy document as a valid fallback.
     evaluateLiveRosterDeployment(published, published);
     console.warn(`Roster refresh rejected; retaining the published catalog: ${error instanceof Error ? error.message : String(error)}`);
-    const appRoot = new URL("../", publishedUrl);
     const portraitDirectory = path.join(path.dirname(outputPath), "portraits");
-    await fs.mkdir(portraitDirectory, { recursive: true });
-    for (const operator of published.operators) {
-      for (const portrait of operator.images) {
-        // Only same-origin content-addressed portraits can be restored safely.
-        const match = /^roster\/portraits\/[a-z0-9]+(?:-[a-z0-9]+)*-([a-f0-9]{12})\.webp$/.exec(portrait.path);
-        if (!match) {
-          throw new Error(`Published operator '${operator.name}' has no restorable optimized portrait.`);
-        }
-        const response = await fetchWithRetry(new URL(portrait.path, appRoot).href);
-        const bytes = Buffer.from(await response.arrayBuffer());
-        const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
-        if (digest !== match[1]) {
-          throw new Error(`Published portrait for '${operator.name}' failed its content hash check.`);
-        }
-        await fs.writeFile(path.join(portraitDirectory, path.basename(portrait.path)), bytes);
-      }
-    }
+    await restorePublishedPortraits(published.operators, portraitDirectory, publishedUrl);
     // Keep the original dates and content hash: no successful sync took place.
     return published;
   }
@@ -894,6 +960,7 @@ async function readPreviousUpdate(outputPath: string, publishedUrl?: string): Pr
 
 async function main(): Promise<void> {
   const outputPath = readOutputArgument(process.argv.slice(2));
+  const baselinePath = process.env.SYNC_LIVE_ROSTER_PIN_BASELINE === "1" ? `${outputPath}.baseline` : undefined;
   if (process.env.SYNC_LIVE_ROSTER_REUSE_EXISTING === "1") {
     const existing = parseLiveRosterUpdate(JSON.parse(await fs.readFile(outputPath, "utf8")));
     if (existing.warnings.length > 0) {
@@ -903,6 +970,9 @@ async function main(): Promise<void> {
     // deployment added operators. Recheck the current baseline before reusing it.
     if (process.env.PUBLISHED_CATALOG_URL) {
       const published = await readPreviousUpdate(outputPath, process.env.PUBLISHED_CATALOG_URL);
+      if (baselinePath && (await fs.readFile(baselinePath, "utf8")).trim() !== (published?.contentHash ?? "none")) {
+        throw new Error("Published catalog changed while this refresh was queued. Generate a fresh candidate.");
+      }
       if (published) evaluateLiveRosterDeployment(existing, published);
     }
     for (const operator of existing.operators) {
@@ -916,11 +986,15 @@ async function main(): Promise<void> {
     console.log(
       `reused validated live catalog -> ${path.relative(process.cwd(), outputPath)} (${existing.operators.length} operators)`,
     );
+    if (baselinePath) await fs.unlink(baselinePath);
     return;
   }
   const disabled = process.env.SYNC_LIVE_ROSTER_DISABLE === "1";
   const publishedUrl = disabled ? undefined : process.env.PUBLISHED_CATALOG_URL;
   const previous = disabled ? undefined : await readPreviousUpdate(outputPath, publishedUrl);
+  const diagnostics: string[] = [];
+  const report = (message: string) => diagnostics.push(message);
+  const published = previous && publishedUrl ? previous : undefined;
   const gameVersionPromise = disabled ? Promise.resolve(undefined) : fetchOfficialGameVersion();
   const bundled = await loadDefaultCatalog();
   const knownOperatorIds = new Set([
@@ -942,28 +1016,50 @@ async function main(): Promise<void> {
         undefined,
         undefined,
         knownOperatorIds,
+        published ? { previousOperators: published.operators, report } : undefined,
       );
       if (supplementalResult.status === "rejected") {
         const reason = supplementalResult.reason instanceof Error
           ? supplementalResult.reason.message
           : String(supplementalResult.reason);
-        update.warnings.push(`Supplemental rare Growth Chamber recipe data was unavailable. ${reason}`);
+        const message = `Supplemental rare Growth Chamber recipe data was unavailable. ${reason}`;
+        if (published) report(message);
+        else update.warnings.push(message);
       }
     } else {
       const officialReason = officialResult.reason instanceof Error
         ? officialResult.reason.message
         : String(officialResult.reason);
-      try {
-        update = buildLiveRosterUpdate(await fetchLiveRosterSource());
-        update.warnings.push(`Official SKPORT primary source was unavailable; using the community fallback. ${officialReason}`);
-      } catch (fallbackError) {
-        const fallbackReason = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
-        update = createEmptyUpdate(
-          new Error(`Official source failed: ${officialReason} Community fallback failed: ${fallbackReason}`),
-        );
+      if (published) {
+        report(`Retaining published operators: official SKPORT source unavailable. ${officialReason}`);
+        const supplemental = supplementalResult.status === "fulfilled"
+          ? buildLiveRareResourceSupplement(supplementalResult.value)
+          : undefined;
+        supplemental?.warnings.forEach((warning) => report(`Deferred recipe update: ${warning}`));
+        if (!supplemental) report("Supplemental rare Growth Chamber recipe data was also unavailable.");
+        update = {
+          ...published,
+          generatedAt: new Date().toISOString(),
+          operators: [],
+          promotionOverrides: [],
+          recipes: supplemental?.recipes ?? [],
+          assets: supplemental?.assets ?? [],
+          warnings: [],
+        };
+      } else {
+        try {
+          update = buildLiveRosterUpdate(await fetchLiveRosterSource());
+          update.warnings.push(`Official SKPORT primary source was unavailable; using the community fallback. ${officialReason}`);
+        } catch (fallbackError) {
+          const fallbackReason = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+          update = createEmptyUpdate(
+            new Error(`Official source failed: ${officialReason} Community fallback failed: ${fallbackReason}`),
+          );
+        }
       }
     }
   }
+  if (published) update = retainPublishedCatalogEntries(update, published, report);
   if (!disabled) {
     const included = new Set(update.operators.map((operator) => operator.id));
     const missing = [...knownOperatorIds].filter((id) => !included.has(id));
@@ -981,11 +1077,23 @@ async function main(): Promise<void> {
   });
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
   await fs.writeFile(outputPath, `${JSON.stringify(update, null, 2)}\n`, "utf8");
+  if (baselinePath) await fs.writeFile(baselinePath, published?.contentHash ?? "none", "utf8");
   console.log(
     `synced live catalog -> ${path.relative(process.cwd(), outputPath)} (${update.operators.length} operators, ${update.recipes.length} rare Growth Chamber recipes, ${update.warnings.length} warnings)`,
   );
   update.warnings.forEach((warning) => console.warn(`roster sync warning: ${warning}`));
   update.pendingOperators?.forEach((operator) => console.log(`roster sync pending: ${operator.reason}`));
+  diagnostics.forEach((message) => console.log(`roster sync: ${message}`));
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const entries = [...diagnostics, ...(update.pendingOperators ?? []).map(({ reason }) => `Deferred operator: ${reason}`)];
+    await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, [
+      "### Catalog refresh",
+      "",
+      `Generated ${update.operators.length} operators and ${update.recipes.length} recipes.`,
+      ...entries.map((entry) => `- ${entry.replace(/\s+/g, " ").replace(/[<>&]/g, "")}`),
+      "",
+    ].join("\n"), "utf8");
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

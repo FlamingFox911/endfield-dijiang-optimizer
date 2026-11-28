@@ -146,6 +146,45 @@ function officialSourceData() {
 }
 
 describe("official SKPORT roster source", () => {
+  it("publishes Kay with the verified ranks despite the duplicated suffix", () => {
+    const data = officialSourceData();
+    data.operatorItems[0]!.name = "Kay";
+    data.details[0]!.document.documentMap.reception = skillDocument("reception",
+      ["Truly Wild Smithing \u03b2 \u03b3", "Assign to Manufacturing Cabin to grant weapon EXP material production efficiency +20%", "Promote to E1 to unlock"],
+      ["Truly Wild Smithing \u03b3", "Assign to Manufacturing Cabin to grant weapon EXP material production efficiency +30%", "Promote to E3 to unlock"],
+    );
+    const diagnostics: string[] = [];
+    const result = buildSkportRoster(data, undefined, undefined, { previousOperators: [], report: (message) => diagnostics.push(message) });
+    expect(result.warnings).toEqual([]);
+    expect(result.operators[0]?.baseSkills[0]).toMatchObject({
+      id: "truly-wild-smithing",
+      ranks: [{ label: "beta" }, { label: "gamma" }],
+    });
+    expect(diagnostics).toEqual([expect.stringContaining("inconsistent upstream labels")]);
+  });
+
+  it("preserves published IDs through a name correction and defers a separate invalid operator", () => {
+    const data = officialSourceData();
+    const previousOperators = buildSkportRoster(data).operators;
+    data.operatorItems[0]!.name = "Lii No";
+    const original = data.details[0]!.document.documentMap.reception;
+    for (const block of Object.values(original.blockMap)) {
+      for (const element of block.text?.inlineElements ?? []) {
+        element.text.text = element.text.text.replace("Idol Passion", "Idol's Passion");
+      }
+    }
+    data.operatorItems.push({ ...data.operatorItems[0]!, itemId: "9999", name: "Unverified" });
+    const invalid = structuredClone(data.details[0]!);
+    invalid.itemId = "9999";
+    invalid.document.documentMap.nexus.blockMap.nexus_first_effect.text.inlineElements[0].text.text =
+      "Assign to Control Nexus to grant an unknown effect +12%";
+    data.details.push(invalid);
+    const result = buildSkportRoster(data, undefined, new Set(["liino"]), { previousOperators, report: () => {} });
+    expect(result.warnings).toEqual([]);
+    expect(result.operators).toMatchObject([{ id: "liino", name: "Lii No", baseSkills: [{ id: "idol-passion", name: "Idol's Passion" }, {}] }]);
+    expect(result.pendingOperators).toMatchObject([{ id: "unverified", reason: expect.stringContaining("Unsupported official Base Skill") }]);
+  });
+
   it("reproduces the public client's anonymous request signature", () => {
     expect(createSkportSign(
       "/web/v1/wiki/item/catalog",

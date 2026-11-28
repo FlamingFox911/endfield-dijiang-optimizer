@@ -70,7 +70,10 @@ export function decideCatalogSync(
 
   const publishedOperatorIds = new Set(
     Array.isArray(publishedUpdate?.operators)
-      ? publishedUpdate.operators.map((operator) => operator?.id).filter(Boolean)
+      ? publishedUpdate.operators.flatMap((operator) => [
+        operator?.id,
+        typeof operator?.name === "string" ? slugify(operator.name) : undefined,
+      ]).filter(Boolean)
       : [],
   );
   const released = policy.operatorReleases.filter((release) => Date.parse(release.releaseAt) <= now.getTime());

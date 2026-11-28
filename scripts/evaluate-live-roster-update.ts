@@ -84,6 +84,10 @@ async function main(): Promise<void> {
   const candidate = JSON.parse(await fs.readFile(path.resolve(candidatePath), "utf8")) as LiveRosterUpdateDocument;
   const decision = evaluateLiveRosterDeployment(candidate, await fetchJson(publishedUrl));
   console.log(`catalog deployment decision: deploy=${decision.shouldDeploy} (${decision.reason})`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,
+      `\nDeployment decision: ${decision.shouldDeploy ? "publish candidate" : "skip publication"} (${decision.reason}).\n`, "utf8");
+  }
   if (githubOutput) {
     await fs.appendFile(
       githubOutput,

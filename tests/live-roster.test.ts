@@ -18,6 +18,7 @@ import {
   finalizeLiveRosterUpdate,
   mapFactorySkillModifier,
   optimizeLiveRosterPortraits,
+  retainPublishedCatalogEntries,
 } from "../scripts/sync-live-roster";
 import { evaluateLiveRosterDeployment } from "../scripts/evaluate-live-roster-update";
 
@@ -106,6 +107,38 @@ function sourceData() {
 }
 
 describe("automatic live roster updates", () => {
+  it("publishes a healthy addition while retaining missing operators, costs, recipes, and assets", () => {
+    const published = buildLiveRosterUpdate(sourceData(), generatedAt);
+    const added = { ...published.operators[0]!, id: "new-operator", name: "New Operator" };
+    const candidate = {
+      ...published,
+      operators: [added],
+      promotionOverrides: published.promotionOverrides.map((override) => ({ ...override, operatorId: added.id })),
+      recipes: [],
+      assets: [],
+      pendingOperators: [{ id: "unverified", name: "Unverified", reason: "Unknown gameplay effect" }],
+    };
+    const result = retainPublishedCatalogEntries(candidate, published, () => {});
+    expect(result.operators).toEqual([added, ...published.operators]);
+    expect(result.promotionOverrides).toEqual([...candidate.promotionOverrides, ...published.promotionOverrides]);
+    expect(result.recipes).toEqual(published.recipes);
+    expect(result.assets).toEqual(published.assets);
+    expect(result.pendingOperators).toEqual(candidate.pendingOperators);
+    expect(evaluateLiveRosterDeployment(result, published).shouldDeploy).toBe(true);
+  });
+
+  it("keeps the recipe and icon IDs when the same upstream item is renamed", () => {
+    const published = buildLiveRosterUpdate(sourceData(), generatedAt);
+    const renamed = sourceData();
+    renamed.factoryTranslations["talos-cap-name"] = "Revised Talos Cap";
+    const refreshed = buildLiveRosterUpdate(renamed, generatedAt);
+    const result = retainPublishedCatalogEntries(refreshed, published, () => {});
+    expect(result.recipes).toHaveLength(published.recipes.length);
+    expect(result.recipes.find(({ id }) => id === "talos-cap")?.name).toBe("Revised Talos Cap");
+    expect(result.assets).toEqual(expect.arrayContaining([expect.objectContaining({ id: "material-talos-cap-icon" })]));
+    expect(evaluateLiveRosterDeployment(result, published).shouldDeploy).toBe(true);
+  });
+
   it("validates optional limited-banner dates and preserves them across skill-only updates", async () => {
     const update = buildLiveRosterUpdate(sourceData(), generatedAt);
     update.operators[0]!.limitedBannerDebut = "2026-08-01";

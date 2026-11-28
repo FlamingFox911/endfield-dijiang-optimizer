@@ -53,6 +53,7 @@ jobs:
         if: github.event_name == 'schedule' && steps.schedule.outputs.should_check == 'true'
         env:
           CANDIDATE_PATH: ${{ runner.temp }}/live-roster/latest.json
+          SYNC_LIVE_ROSTER_PIN_BASELINE: "1"
         run: npm run sync:live-roster -- --output "$CANDIDATE_PATH"
 
       - name: Compare candidate with published catalog
@@ -132,6 +133,7 @@ jobs:
         if: github.event_name == 'schedule'
         env:
           SYNC_LIVE_ROSTER_REUSE_EXISTING: "1"
+          SYNC_LIVE_ROSTER_PIN_BASELINE: "1"
         run: npm run build --workspace @endfield/web
 
       - name: Build web app

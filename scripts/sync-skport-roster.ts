@@ -122,6 +122,12 @@ export interface SkportRosterSourceData {
   entryNamesById: Record<string, string>;
   tagNamesById: Record<string, string>;
   sourceUpdatedAt?: string;
+  detailErrors?: Record<string, string>;
+}
+
+export interface SkportRefreshContext {
+  previousOperators: readonly OperatorDefinition[];
+  report: (message: string) => void;
 }
 
 export interface SkportRosterBuildResult {
@@ -302,19 +308,25 @@ export async function fetchSkportRosterSource(): Promise<SkportRosterSourceData>
     collectTagNames(subType.filterTagTree, tagNamesById);
   }
   const details = await mapInBatches(operatorItems, 5, async (entry) => {
-    const data = await client.get<{ item: SkportDetailItem }>(
-      "/web/v1/wiki/item/info",
-      { id: entry.itemId },
-    );
-    return data.item;
+    try {
+      const data = await client.get<{ item: SkportDetailItem }>(
+        "/web/v1/wiki/item/info",
+        { id: entry.itemId },
+      );
+      return { itemId: entry.itemId, detail: data.item };
+    } catch (error) {
+      return { itemId: entry.itemId, error: error instanceof Error ? error.message : String(error) };
+    }
   });
-  const timestamps = details
+  const availableDetails = details.flatMap(({ detail }) => detail ? [detail] : []);
+  const timestamps = availableDetails
     .flatMap((entry) => [entry.lastAuditPassedAt, entry.publishedAtTs])
     .map(Number)
     .filter(Number.isFinite);
   return {
     operatorItems,
-    details,
+    details: availableDetails,
+    detailErrors: Object.fromEntries(details.flatMap(({ itemId, error }) => error ? [[itemId, error]] : [])),
     entryNamesById: Object.fromEntries(allItems.map((entry) => [entry.itemId, entry.name])),
     tagNamesById,
     sourceUpdatedAt: timestamps.length > 0
@@ -486,9 +498,11 @@ function createSkportOperator(
   detail: SkportDetailItem,
   tagNamesById: Record<string, string>,
   retrievedOn: string,
+  previous?: OperatorDefinition,
+  report?: SkportRefreshContext["report"],
 ): OperatorDefinition {
   const name = OPERATOR_NAME_OVERRIDES[item.name] ?? item.name;
-  const operatorId = slugify(name);
+  const operatorId = previous?.id ?? slugify(name);
   const rarityTagId = item.brief.subTypeList?.find((entry) => entry.subTypeId === "10000")?.value;
   const classTagId = item.brief.subTypeList?.find((entry) => entry.subTypeId === "10200")?.value;
   const rarity = Number(tagNamesById[rarityTagId ?? ""]?.match(/[4-6]/)?.[0]);
@@ -507,20 +521,47 @@ function createSkportOperator(
     if (rankRows.length !== 2) {
       continue;
     }
-    const parsedRanks = rankRows.map((row) => ({
-      ...parseRankName(row[0]?.text ?? ""),
+    const kayTypo = operatorId === "kay" && rankRows[0]?.[0]?.text === "Truly Wild Smithing β γ"
+      && rankRows[1]?.[0]?.text === "Truly Wild Smithing γ"
+      && rankRows[0]?.[2]?.text === "Promote to E1 to unlock"
+      && rankRows[1]?.[2]?.text === "Promote to E3 to unlock";
+    const parsedRanks = rankRows.map((row, index) => ({
+      ...parseRankName(kayTypo && index === 0 ? "Truly Wild Smithing β" : row[0]?.text ?? ""),
       description: row[1]?.text ?? "",
       unlockHint: row[2]?.text || undefined,
+      modifier: parseSkportModifier(row[1]?.text ?? ""),
     }));
-    if (parsedRanks[0]?.name !== parsedRanks[1]?.name) {
-      throw new Error(`Official operator '${name}' has inconsistent Base Skill rank names.`);
+    const [first, second] = [parsedRanks[0]!, parsedRanks[1]!];
+    const unlocks = parsedRanks.map((rank) => Number(rank.unlockHint?.match(/\bE([1-4])\b/i)?.[1]));
+    if (!(unlocks[0]! < unlocks[1]!)) {
+      throw new Error(`Official operator '${name}' has unclear Base Skill unlock order.`);
+    }
+    if (first.name !== second.name || kayTypo) {
+      const sameEffect = first.modifier.metric === second.modifier.metric
+        && first.modifier.appliesTo === second.modifier.appliesTo && first.modifier.unit === second.modifier.unit;
+      const consecutiveLabels = (first.label === "alpha" && second.label === "beta")
+        || (first.label === "beta" && second.label === "gamma");
+      const matchesKay = !kayTypo || (first.modifier.metric === "production_efficiency"
+        && first.modifier.appliesTo === "weapon_exp" && first.modifier.value === 20 && second.modifier.value === 30);
+      if (!sameEffect || !consecutiveLabels || !matchesKay || (!report && !kayTypo)) {
+        throw new Error(`Official operator '${name}' has inconsistent Base Skill rank names.`);
+      }
+      report?.(`${name}: using '${first.name}' for a Base Skill with inconsistent upstream labels.`);
     }
     const facilityKind = facilityFromDescription(parsedRanks[0]!.description);
     if (facilityFromDescription(parsedRanks[1]!.description) !== facilityKind) {
       throw new Error(`Official operator '${name}' Base Skill '${parsedRanks[0]!.name}' changes facilities.`);
     }
     const parsedSkillId = slugify(parsedRanks[0]!.name);
-    const skillId = SKILL_ID_OVERRIDES[`${operatorId}:${parsedSkillId}`] ?? parsedSkillId;
+    const defaultSkillId = SKILL_ID_OVERRIDES[`${operatorId}:${parsedSkillId}`] ?? parsedSkillId;
+    const previousSlots = previous?.baseSkills.filter((skill) => skill.facilityKind === facilityKind
+      && skill.ranks.every((rank, index) => rank.unlockHint?.match(/\bE([1-4])\b/i)?.[1] === String(unlocks[index])));
+    const previousSkill = previousSlots?.length === 1 ? previousSlots[0]
+      : previous?.baseSkills.find((skill) => skill.id === defaultSkillId);
+    if (previous && !previousSkill) {
+      throw new Error(`Official operator '${name}' has a Base Skill that cannot be matched to its published ID.`);
+    }
+    const skillId = previousSkill?.id ?? defaultSkillId;
     const iconPath = iconByDocumentId.get(table.documentId);
     if (!iconPath?.startsWith("https://")) {
       throw new Error(`Official operator '${name}' Base Skill '${parsedRanks[0]!.name}' has no HTTPS icon.`);
@@ -538,7 +579,7 @@ function createSkportOperator(
       ranks: parsedRanks.map((rank, index) => ({
         rank: (index + 1) as 1 | 2,
         label: rank.label,
-        modifiers: [parseSkportModifier(rank.description)],
+        modifiers: [rank.modifier],
         materialCosts: [],
         unlockHint: rank.unlockHint,
         sourceRefs: [source],
@@ -549,6 +590,9 @@ function createSkportOperator(
     });
   }
   const uniqueSkills = Array.from(new Map(officialSkills.map((skill) => [skill.id, skill])).values());
+  if (report && uniqueSkills.length !== officialSkills.length) {
+    throw new Error(`Official operator '${name}' has duplicate Base Skill IDs.`);
+  }
   if (uniqueSkills.length < 2) {
     throw new IncompleteSkportOperatorError(`Official operator '${name}' is awaiting two complete Base Skill tables.`);
   }
@@ -669,6 +713,7 @@ export function buildSkportRoster(
   data: SkportRosterSourceData,
   generatedAt = new Date().toISOString(),
   knownOperatorIds: ReadonlySet<string> = new Set(),
+  refresh?: SkportRefreshContext,
 ): SkportRosterBuildResult {
   const retrievedOn = generatedAt.slice(0, 10);
   const source: SourceRef = {
@@ -691,17 +736,24 @@ export function buildSkportRoster(
       continue;
     }
     const name = OPERATOR_NAME_OVERRIDES[item.name] ?? item.name;
-    const id = slugify(name);
+    const previous = refresh?.previousOperators.find((operator) => operator.sourceRefs.some((source) => {
+      const url = new URL(source.url);
+      return url.hostname === "wiki.skport.com" && url.searchParams.get("gameEntryId") === item.itemId;
+    }));
+    const id = previous?.id ?? slugify(name);
     try {
       const detail = detailById.get(item.itemId);
       if (!detail) {
-        throw new IncompleteSkportOperatorError(`Official operator '${name}' has no detail payload.`);
+        const reason = data.detailErrors?.[item.itemId];
+        throw new IncompleteSkportOperatorError(`Official operator '${name}' has no detail payload.${reason ? ` ${reason}` : ""}`);
       }
       const operator = createSkportOperator(
         item,
         detail,
         data.tagNamesById,
         retrievedOn,
+        previous,
+        refresh?.report,
       );
       const promotion = createSkportPromotionOverride(operator, detail, data.entryNamesById);
       // Publish the operator and its progression atomically, never a partial entry.
@@ -709,10 +761,11 @@ export function buildSkportRoster(
       promotionOverrides.push(promotion);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      if (error instanceof IncompleteSkportOperatorError && !knownOperatorIds.has(id)) {
+      if ((refresh || error instanceof IncompleteSkportOperatorError) && !knownOperatorIds.has(id)) {
         pendingOperators.push({ id, name, reason });
       } else {
-        warnings.push(reason);
+        if (refresh && previous) refresh.report(`Retained ${name}: ${reason}`);
+        else warnings.push(reason);
       }
     }
   }
