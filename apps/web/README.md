@@ -44,6 +44,7 @@ Current repo status:
 - Stepper arrows for operator level and room level.
 - Toggle for `Current Facilities` vs `Max Facilities`.
 - `Recommend Unlocks Ranking` control with `Balanced`, `ROI`, and `Fastest` modes plus inline help text.
+- Enable `Use Transmute for unlocks` after reaching Arrival at Wuling. Recommendations use the base 1-to-2 crafting yield and show what to gather and convert. The CLI reads the same setting from `options.useTransmutation` in the scenario JSON.
 - Searchable global hard-assignment picker for any room.
 - Optional advanced table for direct JSON-like editing.
 

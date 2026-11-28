@@ -161,6 +161,9 @@ export function formatUpgradeRecommendationsText(
     lines.push(`  level costs: ${formatMaterialCosts(recommendation.action.levelMaterialCosts)}`);
     lines.push(`  promotion costs: ${formatMaterialCosts(recommendation.action.promotionMaterialCosts)}`);
     lines.push(`  skill costs: ${formatMaterialCosts(recommendation.action.skillMaterialCosts)}`);
+    if (recommendation.action.transmutationPlan) {
+      lines.push(`  still needed with Transmute: ${formatMaterialCosts(recommendation.action.transmutationPlan.materialsToAcquire)}`);
+    }
     if (recommendation.action.unlockHint) {
       lines.push(`  unlock: ${recommendation.action.unlockHint}`);
     }

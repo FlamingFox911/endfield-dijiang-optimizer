@@ -238,6 +238,7 @@
       ],
       "properties": {
         "maxFacilities": { "type": "boolean" },
+        "useTransmutation": { "type": "boolean" },
         "shiftRotation": {
           "type": "object",
           "required": ["enabled"],

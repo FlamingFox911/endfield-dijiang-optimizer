@@ -2579,6 +2579,13 @@ function validateScenarioShape(scenario: OptimizationScenario): ValidationIssue[
     issues.push(makeIssue("invalid_options", "options", "Scenario options must be an object."));
   }
   else {
+    if (scenario.options.useTransmutation !== undefined && typeof scenario.options.useTransmutation !== "boolean") {
+      issues.push(makeIssue(
+        "invalid_use_transmutation",
+        "options.useTransmutation",
+        "Scenario options.useTransmutation must be a boolean.",
+      ));
+    }
     if (scenario.options.shiftRotation !== undefined) {
       const rotation = scenario.options.shiftRotation;
       if (!isObject(rotation) || typeof rotation.enabled !== "boolean"

@@ -2207,6 +2207,21 @@ function App() {
               }))} />
             <span>Cabin shift rotation (A/B)</span>
           </label>
+          <label className="toggle toolbarField toolbarFieldOverlay">
+            <input type="checkbox" checked={scenario.options.useTransmutation ?? false}
+              onChange={(event) => updateScenario((current) => ({
+                ...current,
+                options: { ...current.options, useTransmutation: event.target.checked },
+              }))} />
+            <span className="labelWithHelp">
+              <span>Use Transmute for unlocks</span>
+              <HelpPopover
+                label="?"
+                assistiveLabel="Transmute requirements and effects"
+                content="Enable once you have unlocked Transmute in Arrival at Wuling. Recommend unlocks can use one higher-tier material to make two lower-tier materials at the base yield."
+              />
+            </span>
+          </label>
         </div>
         <div className="toolbarActions">
           <button onClick={() => requestRun("optimization")} disabled={optimizationRun != null || recommendationRun != null}>Optimize</button>
@@ -3481,6 +3496,8 @@ function App() {
                   const operator = operatorsById.get(recommendation.action.operatorId);
                   const skill = operator?.baseSkills.find((entry) => entry.id === recommendation.action.skillId);
                   const extraNotes = getRecommendationExtraNotes(recommendation, operator?.name);
+                  const transmutationPlan = recommendation.action.transmutationPlan;
+                  const materialsToAcquire = transmutationPlan?.materialsToAcquire ?? recommendation.action.remainingMaterialCosts;
                   return (
                     <article className="resultCard recommendationCard" key={`${recommendation.action.operatorId}-${recommendation.action.skillId}`}>
                       <div className="resultHeader">
@@ -3551,12 +3568,12 @@ function App() {
                           <span>Skill</span>
                           <MaterialCostList catalog={catalog} costs={recommendation.action.skillMaterialCosts} />
                         </div>
-                        {recommendation.action.remainingMaterialCosts && (
+                        {materialsToAcquire && (
                           <div className="resultDataCell">
-                            <span>Still needed after inventory</span>
-                            {recommendation.action.remainingMaterialCosts.length > 0
-                              ? <MaterialCostList catalog={catalog} costs={recommendation.action.remainingMaterialCosts} />
-                              : <p>Covered by imported inventory</p>}
+                            <span>{transmutationPlan ? "Still needed with Transmute" : "Still needed after inventory"}</span>
+                            {materialsToAcquire.length > 0
+                              ? <MaterialCostList catalog={catalog} costs={materialsToAcquire} />
+                              : <p>{transmutationPlan ? "Covered by inventory with Transmute" : "Covered by imported inventory"}</p>}
                           </div>
                         )}
                       </div>

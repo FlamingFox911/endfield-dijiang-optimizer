@@ -820,6 +820,55 @@ describe("optimizer runtime", () => {
     expect(scenario.rosterImport.inventory?.materials?.[0]?.ownedCount).toBe(100);
   });
 
+  it("uses one-way Transmute batches in unlock estimates and reserves stock for direct costs", async () => {
+    const catalog = await loadDefaultCatalog();
+    const scenario = createStarterScenario(catalog);
+    for (const operator of scenario.roster) operator.owned = operator.operatorId === "tangtang";
+    const tangtang = scenario.roster.find((operator) => operator.owned)!;
+    tangtang.level = 1;
+    tangtang.promotionTier = 0;
+    const skillId = catalog.operators.find((operator) => operator.id === tangtang.operatorId)!.baseSkills[1]!.id;
+    const recommendRank = (rank: number) => recommendUpgrades(catalog, scenario).recommendations.find(
+      ({ action }) => action.skillId === skillId && action.targetRank === rank,
+    )!;
+
+    const direct = recommendRank(1);
+    expect(direct.action.transmutationPlan).toBeUndefined();
+    scenario.options.useTransmutation = true;
+    const farm = recommendRank(1);
+    expect(farm.action.materialCosts).toEqual(direct.action.materialCosts);
+    expect(farm.scoreDelta).toBe(direct.scoreDelta);
+    expect(farm.effortScore).toBeCloseTo(direct.effortScore! - 6);
+    expect(farm.action.transmutationPlan?.materialsToAcquire).toEqual(expect.arrayContaining([
+      { itemId: "ruby-bolete", quantity: 3 },
+      { itemId: "pink-bolete", quantity: 1 },
+      { itemId: "red-bolete", quantity: 1 },
+    ]));
+    expect(formatUpgradeRecommendationsText({ ...recommendUpgrades(catalog, scenario), recommendations: [farm] }, catalog))
+      .toContain("still needed with Transmute");
+
+    const materials = [{ id: "ruby-bolete", ownedCount: 4 }];
+    scenario.rosterImport = {
+      provider: "skport", importedAt: "2026-09-22T15:00:00Z", completeRoster: true,
+      sourceOperatorCount: 1, matchedOperatorCount: 1,
+      inventory: { weapons: [], gear: [], tacticalItems: [], materials },
+    };
+    const fromStock = recommendRank(1).action.transmutationPlan!;
+    expect(fromStock.conversions.map(({ input }) => input.quantity)).toEqual([2, 2]);
+    expect(fromStock.materialsToAcquire.filter(({ itemId }) => itemId.endsWith("-bolete")))
+      .toEqual([{ itemId: "red-bolete", quantity: 1 }]);
+
+    const withDirectRubyCost = recommendRank(2).action.transmutationPlan!;
+    expect(withDirectRubyCost.materialsToAcquire.find(({ itemId }) => itemId === "ruby-bolete"))
+      .toEqual({ itemId: "ruby-bolete", quantity: 4 });
+    expect(materials[0]!.ownedCount).toBe(4);
+
+    materials.push({ id: "pink-bolete", ownedCount: 100 }, { id: "red-bolete", ownedCount: 100 });
+    const withLowerTierStock = recommendRank(2).action;
+    expect(withLowerTierStock.transmutationPlan).toBeUndefined();
+    expect(withLowerTierStock.remainingMaterialCosts).toContainEqual({ itemId: "ruby-bolete", quantity: 1 });
+  });
+
   it("includes cumulative prerequisite costs for future-rank upgrade recommendations", async () => {
     const catalog = await loadDefaultCatalog();
     const scenario = createStarterScenario(catalog);

@@ -492,6 +492,7 @@ export interface BaseOptimizationOptions {
   maxFacilities: boolean;
   shiftRotation?: ShiftRotationOptions;
   upgradeRankingMode?: UpgradeRankingMode;
+  useTransmutation?: boolean;
   optimizationProfile?: OptimizationProfile;
   optimizationEffort?: number;
   demandProfile?: DemandProfile;
@@ -632,6 +633,10 @@ export interface UpgradeAction {
   skillMaterialCosts: MaterialCost[];
   materialCosts: MaterialCost[];
   remainingMaterialCosts?: MaterialCost[];
+  transmutationPlan?: {
+    conversions: Array<{ input: MaterialCost; output: MaterialCost }>;
+    materialsToAcquire: MaterialCost[];
+  };
   unlockHint?: string;
 }
 

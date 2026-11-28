@@ -20,6 +20,7 @@ import {
 
 import { SUPPORT_WEIGHTS } from "./config.js";
 import { getScenarioSearchConfig, solveScenario } from "./solver.js";
+import { planTransmutation } from "./transmutation.js";
 import type { RecommendUpgradesOptions } from "./types.js";
 import { hasWorkTimeGoals, resultWorkTimeObjective, WORK_TIME_TOLERANCE } from "./work-time-goals.js";
 
@@ -66,6 +67,7 @@ function getUpgradeActions(
   scenario: OptimizationScenario,
 ): UpgradeAction[] {
   const operatorDefs = new Map(catalog.operators.map((operator) => [operator.id, operator]));
+  const inventory = scenario.rosterImport?.inventory?.materials;
   const actions: UpgradeAction[] = [];
 
   for (const ownedOperator of scenario.roster) {
@@ -123,6 +125,12 @@ function getUpgradeActions(
         );
         const levelMaterialCosts = levelingRequirement?.levelMaterialCosts ?? [];
         const materialCosts = mergeMaterialCosts(levelMaterialCosts, promotionMaterialCosts, skillMaterialCosts);
+        const remainingMaterialCosts = inventory
+          ? remainingUpgradeMaterials(catalog, materialCosts, inventory)
+          : undefined;
+        const transmutationPlan = scenario.options.useTransmutation === true
+          ? planTransmutation(materialCosts, remainingMaterialCosts ?? materialCosts, inventory ?? [])
+          : undefined;
 
         actions.push({
           operatorId: ownedOperator.operatorId,
@@ -140,9 +148,8 @@ function getUpgradeActions(
           promotionMaterialCosts,
           skillMaterialCosts,
           materialCosts,
-          remainingMaterialCosts: scenario.rosterImport?.inventory?.materials
-            ? remainingUpgradeMaterials(catalog, materialCosts, scenario.rosterImport.inventory.materials)
-            : undefined,
+          remainingMaterialCosts,
+          ...(transmutationPlan ? { transmutationPlan } : {}),
           unlockHint: targetRank.unlockHint,
         });
       }
@@ -186,9 +193,10 @@ function applyUpgradeActionToScenario(
 }
 
 function scoreUpgradeEffort(action: UpgradeAction, catalog: GameCatalog) {
+  const acquisitionCosts = action.transmutationPlan?.materialsToAcquire;
   if (action.remainingMaterialCosts) {
     const expValues = new Map(catalog.progression.expItems.map((item) => [item.itemId, item.expValue]));
-    return action.remainingMaterialCosts.reduce((sum, cost) => sum + (cost.itemId === "t-creds"
+    return (acquisitionCosts ?? action.remainingMaterialCosts).reduce((sum, cost) => sum + (cost.itemId === "t-creds"
       ? cost.quantity / 1000
       : expValues.has(cost.itemId) ? cost.quantity * expValues.get(cost.itemId)! / 10000 : cost.quantity * 2), 0);
   }
@@ -200,7 +208,7 @@ function scoreUpgradeEffort(action: UpgradeAction, catalog: GameCatalog) {
     return 1;
   }
 
-  const materialEffort = action.materialCosts.reduce((sum, cost) => {
+  const materialEffort = (acquisitionCosts ?? action.materialCosts).reduce((sum, cost) => {
     if (cost.itemId === "t-creds") {
       return sum + cost.quantity / 1000;
     }
@@ -366,6 +374,9 @@ export function recommendUpgrades(
       }
       if (action.skillMaterialCosts.length > 0) {
         notes.push(`Includes Base Skill node materials: ${formatMaterialCosts(action.skillMaterialCosts)}.`);
+      }
+      for (const { input, output } of action.transmutationPlan?.conversions ?? []) {
+        notes.push(`Transmute ${formatMaterialCosts([input])} into ${formatMaterialCosts([output])}.`);
       }
       const hasEffortEstimate = action.materialCosts.length > 0 || action.levelsToGain > 0;
       if (!hasEffortEstimate) {
