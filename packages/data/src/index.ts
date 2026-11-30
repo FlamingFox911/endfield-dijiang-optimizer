@@ -2221,6 +2221,7 @@ export function validateScenarioAgainstCatalog(
     }
   }
   for (const assignment of scenario.facilities.hardAssignments) {
+    if (assignment.maxedOnly) continue;
     if (assignment.shift === "B" && !scenario.options.shiftRotation?.enabled) continue;
     if (!ownedOperatorIds.has(assignment.operatorId)) {
       issues.push(
@@ -2560,6 +2561,9 @@ function validateScenarioShape(scenario: OptimizationScenario): ValidationIssue[
       }
       if (assignment.shift !== undefined && assignment.shift !== "A" && assignment.shift !== "B") {
         issues.push(makeIssue("invalid_hard_assignment_shift", "facilities.hardAssignments", "Hard assignment shift must be A or B."));
+      }
+      if (assignment.maxedOnly !== undefined && typeof assignment.maxedOnly !== "boolean") {
+        issues.push(makeIssue("invalid_hard_assignment_scope", "facilities.hardAssignments", "Hard assignment maxedOnly must be a boolean."));
       }
       if (assignment.workTimeGoal !== undefined) {
         const goal = assignment.workTimeGoal;

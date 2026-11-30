@@ -16,10 +16,11 @@ Current repo status:
 
 ## Run UX
 
-- `Optimize` runs in a dedicated worker and opens a progress modal instead of blocking the page.
+- `Optimize` runs the saved roster and facilities in a dedicated worker and opens a progress modal instead of blocking the page.
+- `Optimize maxed setup` simulates all catalog operators at level 90, Elite IV, and maximum Base Skill ranks, with all facilities built and upgraded. It keeps valid saved recipes and production priorities and supplies defaults for rooms without recipes. The result is labeled **Maxed setup**, and the draft is preserved.
 - `Recommend unlocks` also runs in the worker and opens its own progress modal with candidate counts, baseline score, best delta, elapsed time, and cancel.
 - Optimization shows allocation states checked, best score, elapsed time, and Cancel. Recommendations show candidate counts, baseline score, best gain, elapsed time, and Cancel. Completed popups remain open with a completion message until **View results** is selected.
-- Both actions request exhaustive assignment search. There is no effort slider or optimization-profile selector. Older draft and imported search settings are upgraded to `exhaustive` with canonical effort 100; roster, facility, demand, and unlock-ranking preferences are preserved. Automatic shift timing still uses an approximate joint search; see [shift search guarantees](../../docs/shift-rotation.md#search-and-guarantees).
+- All actions request exhaustive assignment search. The web app normalizes search settings in older drafts and imports to `exhaustive` with canonical effort 100. Regular runs use the saved facility settings, including for drafts that used the former max-facilities toggle. Automatic shift timing uses an approximate joint search. See [shift search guarantees](../../docs/shift-rotation.md#search-and-guarantees).
 - Tied alternatives are included automatically. Hover, focus, or tap a slot's ⇄ icon to see its interchangeable operators. Alternatives apply one change at a time, with other slots fixed.
 - Equal scores prefer limited 6-stars (newest banner debut first), then regular 6-stars, 5-stars, and 4-stars. This never adds points. See [assignment ties](../../docs/optimizer-ties.md).
 - Exact search fixes Control Nexus support, scores room teams, then prunes incompatible allocations and branches whose upper bounds cannot beat the current result. Equivalent orders within a room are counted once. No time, node, or candidate cutoff applies.
@@ -31,22 +32,21 @@ Current repo status:
 ## Primary screens
 
 - Roster
-  Portrait grid, operator search, rarity filters, level and promotion controls, and explicit base-skill rank controls.
+  Portrait grid, operator search, ownership and facility filters, and individual or bulk editing of ownership, level, promotion, and Base Skills.
 - Dijiang
-  Visual cards for Control Nexus, Manufacturing Cabins, Growth Chamber, and Reception Room, including room levels, Control Nexus unlock gating, and hard assignments.
-- Priorities
-  Per-room recipe pickers, saved with the scenario for future reuse.
+  Facility cards with room levels, unlock requirements, recipe pickers, shift rotation, and hard assignments. Choose **Maxed setup only** to save pins for any catalog operator. Active maxed-only pins override current-setup pins for the same operator in a maxed run.
+- Objectives
+  Demand presets and custom weights, exact recipe priority, and unlock recommendation settings.
 - Results
   Best assignments, expected output mix, hard-assignment tradeoffs, and recommended upgrades.
 
 ## Control choices
 
 - Stepper arrows for operator level and room level.
-- Toggle for `Current Facilities` vs `Max Facilities`.
+- `Select operators` supports individual selection and `Select all matching`. `Max selected` and bulk field edits update the saved roster.
 - `Recommend Unlocks Ranking` control with `Balanced`, `ROI`, and `Fastest` modes plus inline help text.
 - Enable `Use Transmute for unlocks` after reaching Arrival at Wuling. Recommendations use the base 1-to-2 crafting yield and show what to gather and convert. The CLI reads the same setting from `options.useTransmutation` in the scenario JSON.
 - Searchable global hard-assignment picker for any room.
-- Optional advanced table for direct JSON-like editing.
 
 ## Image usage
 

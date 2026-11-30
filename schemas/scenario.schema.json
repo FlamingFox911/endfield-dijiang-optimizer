@@ -203,6 +203,7 @@
             "properties": {
               "operatorId": { "type": "string" },
               "roomId": { "type": "string" },
+              "maxedOnly": { "type": "boolean" },
               "shift": { "enum": ["A", "B"] },
               "workTimeGoal": {
                 "oneOf": [

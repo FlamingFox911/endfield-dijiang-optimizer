@@ -141,6 +141,7 @@ export function normalizeScenario(
   const normalizedScenario = scenario.options.maxFacilities
     ? applyMaxFacilitiesOverlay(scenario)
     : cloneJson(scenario);
+  normalizedScenario.facilities.hardAssignments = normalizedScenario.facilities.hardAssignments.filter((assignment) => !assignment.maxedOnly);
   const recipesById = indexById(catalog.recipes);
   const controlNexusLevel = normalizedScenario.facilities.controlNexus.level;
   const unlockedManufacturingRooms = getUnlockedFacilityRoomCount("manufacturing_cabin", controlNexusLevel);

@@ -157,6 +157,43 @@ describe("optimizer runtime", () => {
     expect(manufacturingPlan!.projectedOutputs.weapon_exp).toBeCloseTo(baseUnits * 1.4 * 0.625, 6);
   });
 
+  it("moves contested operators from Growth to Manufacturing when EXP is prioritized", async () => {
+    const catalog = await loadDefaultCatalog();
+    const scenario = createStarterScenario(catalog);
+    const owned = new Set(["fluorite", "avywenna", "wulfgard", "chen-qianyu", "snowshine", "akekuri", "ardelia", "estella"]);
+    for (const entry of scenario.roster) {
+      if (!owned.has(entry.operatorId)) continue;
+      entry.owned = true;
+      entry.level = 80;
+      entry.promotionTier = 4;
+      for (const skill of entry.baseSkillStates) skill.unlockedRank = 2;
+    }
+    scenario.facilities.controlNexus.level = 5;
+    Object.assign(scenario.facilities.manufacturingCabins[0]!, { enabled: true, level: 3, fixedRecipeId: "advanced-cognitive-carrier" });
+    Object.assign(scenario.facilities.manufacturingCabins[1]!, { enabled: true, level: 3, fixedRecipeId: "arms-insp-set" });
+    Object.assign(scenario.facilities.growthChambers[0]!, {
+      enabled: true, level: 3, fixedRecipeIds: ["kalkonyx", "auronyx", "umbronyx", "igneosite"],
+    });
+    Object.assign(scenario.facilities.receptionRoom!, { enabled: true, level: 3 });
+    scenario.options.optimizationProfile = "exhaustive";
+    scenario.options.optimizationEffort = 100;
+
+    const balanced = solveScenario(catalog, scenario);
+    expect(balanced.roomPlans.find((room) => room.roomId === "growth-1")?.assignedOperatorIds)
+      .toEqual(expect.arrayContaining(["wulfgard", "chen-qianyu"]));
+    for (const [preset, roomId, operatorId] of [
+      ["operator_exp", "mfg-1", "wulfgard"],
+      ["weapon_exp", "mfg-2", "chen-qianyu"],
+    ] as const) {
+      const focused = solveScenario(catalog, { ...scenario, options: {
+        ...scenario.options, demandProfile: { ...scenario.options.demandProfile!, preset },
+      } });
+      expect(focused.search?.complete).toBe(true);
+      expect(focused.roomPlans.find((room) => room.roomId === roomId)?.assignedOperatorIds).toContain(operatorId);
+      expect(focused.projectedOutputs[preset]).toBeGreaterThan(balanced.projectedOutputs[preset]);
+    }
+  });
+
   it("boosts an exact priority recipe on top of the broader demand profile", async () => {
     const catalog = await loadDefaultCatalog();
     const scenario = createStarterScenario(catalog);

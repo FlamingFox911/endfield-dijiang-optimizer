@@ -49,6 +49,7 @@ import { createOptimizerWorker } from "./optimizer.worker.client";
 import { SKPORT_CAPTURE_BOOKMARKLET } from "./skport-capture-bookmarklet";
 import { ShiftRotationControls } from "./ShiftRotationControls";
 import { HardAssignmentWorkTimeControls } from "./HardAssignmentWorkTimeControls";
+import { createMaxedSetup, getMaxSkillRank, maxOperator } from "./maxed-setup";
 import type { OptimizerWorkerResponse } from "./optimizer-worker-types";
 import type {
   OptimizationProgressSnapshot,
@@ -230,6 +231,8 @@ type RosterFacilityFilter = "all" | GameCatalog["operators"][number]["baseSkills
 
 interface OptimizationRunState {
   runId: number;
+  maxed?: boolean;
+  hasWorkTimeGoals?: boolean;
   startedAt: number;
   completedAt?: number;
   progress: OptimizationProgressSnapshot;
@@ -243,7 +246,8 @@ interface RecommendationRunState {
 }
 
 interface PendingRunConfirmation {
-  kind: "optimization" | "recommendations";
+  kind: "optimization" | "maxed" | "recommendations";
+  scenario: OptimizationScenario;
   issues: ValidationIssue[];
 }
 
@@ -329,6 +333,7 @@ function sanitizeScenarioForPersistence(scenario: OptimizationScenario): Optimiz
         operatorId: assignment.operatorId,
         roomId: assignment.roomId,
         ...(assignment.shift ? { shift: assignment.shift } : {}),
+        ...(assignment.maxedOnly ? { maxedOnly: true } : {}),
         ...(assignment.workTimeGoal ? { workTimeGoal: { ...assignment.workTimeGoal } } : {}),
       })),
     },
@@ -608,6 +613,7 @@ function SkillIconBadge(
     className,
     showOverlay = true,
     hideWhenLocked = false,
+    inspectable,
   }: {
     catalog: GameCatalog;
     skill: GameCatalog["operators"][number]["baseSkills"][number];
@@ -615,6 +621,7 @@ function SkillIconBadge(
     className?: string;
     showOverlay?: boolean;
     hideWhenLocked?: boolean;
+    inspectable?: boolean;
   },
 ) {
   if (hideWhenLocked && rank === 0) {
@@ -629,6 +636,7 @@ function SkillIconBadge(
       label={getSkillBadgeTitle(skill, rank)}
       className="skillTooltipWrap"
       tooltip={getSkillBadgeTitle(skill, rank)}
+      inspectable={inspectable}
     >
       <span
         className={`skillBadge ${rank > 0 ? "unlocked" : "locked"} ${failed || !iconUrl ? "fallback" : "withIcon"} ${showOverlay ? "" : "plain"} ${className ?? ""}`.trim()}
@@ -736,11 +744,13 @@ function HoverTooltip(
     label,
     className,
     tooltip,
+    inspectable,
     children,
   }: {
     label: string;
     className?: string;
     tooltip: string;
+    inspectable?: boolean;
     children: ReactNode;
   },
 ) {
@@ -786,6 +796,15 @@ function HoverTooltip(
       className={`hoverTooltipWrap ${className ?? ""}`.trim()}
       aria-label={label}
       aria-describedby={open ? tooltipId : undefined}
+      role={inspectable ? "img" : undefined}
+      tabIndex={inspectable ? 0 : undefined}
+      onPointerDown={inspectable ? (event) => { if (event.pointerType === "touch") setOpen(true); } : undefined}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && open) {
+          event.stopPropagation();
+          setOpen(false);
+        }
+      }}
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
       onFocusCapture={() => setOpen(true)}
@@ -1045,11 +1064,11 @@ function getRankLabel(
   return `${label.charAt(0).toUpperCase()}${label.slice(1)} (${getSkillBadgeLabel(skill, rank)})`;
 }
 
-// Old drafts and imports may carry bounded search settings. The web app always
-// requests the complete assignment search, including every unlock counterfactual.
-function withExactSearch(scenario: OptimizationScenario): OptimizationScenario {
+// Use current facilities in regular web runs and request exact assignment search.
+function prepareWebScenario(scenario: OptimizationScenario): OptimizationScenario {
   return { ...scenario, options: {
     ...scenario.options,
+    maxFacilities: false,
     optimizationProfile: "exhaustive",
     optimizationEffort: MAX_OPTIMIZATION_EFFORT,
   } };
@@ -1190,6 +1209,7 @@ function App() {
   const [rosterUpdate, setRosterUpdate] = useState<LiveRosterUpdateDocument | null>(null);
   const [scenario, setScenario] = useState<OptimizationScenario | null>(null);
   const [result, setResult] = useState<OptimizationResult | null>(null);
+  const [resultIsMaxed, setResultIsMaxed] = useState(false);
   const [recommendations, setRecommendations] = useState<UpgradeRecommendationResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -1204,6 +1224,8 @@ function App() {
   const [flashedValidationTargetId, setFlashedValidationTargetId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>("roster");
   const [selectedOperatorId, setSelectedOperatorId] = useState<string | null>(null);
+  const [bulkOperatorIds, setBulkOperatorIds] = useState<Set<string> | null>(null);
+  const [editMaxedPins, setEditMaxedPins] = useState(false);
   const [skportImportOpen, setSkportImportOpen] = useState(false);
   const [skportImportConsent, setSkportImportConsent] = useState(false);
   const [skportImportPreview, setSkportImportPreview] = useState<SkportRosterImportPreview | null>(null);
@@ -1212,6 +1234,7 @@ function App() {
   const [skportImportError, setSkportImportError] = useState<Notice | null>(null);
   const [skportBookmarkletCopied, setSkportBookmarkletCopied] = useState(false);
   const skportBookmarkletLinkRef = useRef<HTMLAnchorElement>(null);
+  const scenarioMenuRef = useRef<HTMLDetailsElement>(null);
   const workerRef = useRef<Worker | null>(null);
   const activeRunIdRef = useRef<number | null>(null);
   const activeRunKindRef = useRef<"optimization" | "recommendations" | null>(null);
@@ -1249,7 +1272,7 @@ function App() {
         if (!savedDraft) {
           const starterScenario = createStarterScenario(nextCatalog);
           setCatalog(nextCatalog);
-          const loadedScenario = withExactSearch(starterScenario);
+          const loadedScenario = prepareWebScenario(starterScenario);
           setScenario(loadedScenario);
           saveScenarioDraft(loadedScenario);
           setNotices(rosterMessages);
@@ -1259,7 +1282,7 @@ function App() {
         const migration = migrateScenario(savedDraftInput);
         const hydration = hydrateScenarioForCatalog(nextCatalog, migration.scenario);
         setCatalog(nextCatalog);
-        const loadedScenario = withExactSearch(hydration.scenario);
+        const loadedScenario = prepareWebScenario(hydration.scenario);
         setScenario(loadedScenario);
         saveScenarioDraft(loadedScenario);
         const details = getImportDetails(migration, hydration);
@@ -1360,7 +1383,7 @@ function App() {
       return;
     }
 
-    setScenario(withExactSearch(hydration.scenario));
+    setScenario(prepareWebScenario(hydration.scenario));
   }, [catalog, scenario]);
 
   useEffect(() => {
@@ -1476,17 +1499,21 @@ function App() {
   const manufacturingMaxLevel = getFacilityMaxLevel(catalog, "manufacturing_cabin");
   const growthMaxLevel = getFacilityMaxLevel(catalog, "growth_chamber");
   const receptionMaxLevel = getFacilityMaxLevel(catalog, "reception_room");
+  const pinSetup = editMaxedPins ? createMaxedSetup(catalog, scenario) : scenario;
   const roomOptions = [
     { id: "control_nexus", label: "Control Nexus" },
-    ...(scenario.facilities.receptionRoom ? [{ id: scenario.facilities.receptionRoom.id, label: "Reception Room" }] : []),
-    ...scenario.facilities.manufacturingCabins.map((room, index) => ({ id: room.id, label: `Manufacturing Cabin ${index + 1}` })),
-    ...scenario.facilities.growthChambers.map((room, index) => ({ id: room.id, label: `Growth Chamber ${index + 1}` })),
+    ...(pinSetup.facilities.receptionRoom ? [{ id: pinSetup.facilities.receptionRoom.id, label: "Reception Room" }] : []),
+    ...pinSetup.facilities.manufacturingCabins.map((room, index) => ({ id: room.id, label: `Manufacturing Cabin ${index + 1}` })),
+    ...pinSetup.facilities.growthChambers.map((room, index) => ({ id: room.id, label: `Growth Chamber ${index + 1}` })),
   ];
-  const nextHardAssignmentOperatorId = getNextHardAssignmentOperatorId(ownedOperators, scenario.facilities.hardAssignments);
-  const hardAssignmentSlotCaps = new Map(normalizeScenario(catalog, scenario).rooms
+  const pinOperators = editMaxedPins ? pinSetup.roster : ownedOperators;
+  const editablePins = scenario.facilities.hardAssignments.filter((assignment) => Boolean(assignment.maxedOnly) === editMaxedPins);
+  const relevantPins = editMaxedPins ? pinSetup.facilities.hardAssignments : editablePins;
+  const nextHardAssignmentOperatorId = getNextHardAssignmentOperatorId(pinOperators, editablePins);
+  const hardAssignmentSlotCaps = new Map(normalizeScenario(catalog, pinSetup).rooms
     .map((room) => [room.physicalRoomId ?? room.roomId, room.slotCap]));
   const nextHardAssignmentTarget = roomOptions.map((room) => getAvailableHardAssignmentTarget(
-    room.id, hardAssignmentSlotCaps.get(room.id) ?? 0, scenario.facilities.hardAssignments,
+    room.id, hardAssignmentSlotCaps.get(room.id) ?? 0, relevantPins,
     Boolean(scenario.options.shiftRotation?.enabled),
   )).find((target) => target !== undefined);
   const roomLabelById = new Map(roomOptions.map((room) => [room.id, room.label]));
@@ -1511,11 +1538,12 @@ function App() {
   const demandProfile = scenario.options.demandProfile ?? createDefaultDemandProfile();
   const validationErrors = validation.issues.filter((issue) => issue.severity === "error");
   const validationWarnings = validation.issues.filter((issue) => issue.severity === "warning");
-  const hardAssignmentByOperatorId = new Map(scenario.facilities.hardAssignments.map((assignment) => [assignment.operatorId, assignment]));
-  const hasActiveWorkTimeGoals = scenario.facilities.hardAssignments.some((assignment) => assignment.workTimeGoal
-    && assignment.workTimeGoal.mode !== "placement_only" && (assignment.shift !== "B" || scenario.options.shiftRotation?.enabled));
+  const hardAssignmentByOperatorId = new Map(scenario.facilities.hardAssignments
+    .filter((pin) => pendingRunConfirmation?.kind === "maxed" || !pin.maxedOnly)
+    .map((assignment) => [assignment.operatorId, assignment]));
   const firstHardAssignmentIndexByOperatorId = new Map<string, number>();
   scenario.facilities.hardAssignments.forEach((assignment, index) => {
+    if (Boolean(assignment.maxedOnly) !== editMaxedPins) return;
     if (!firstHardAssignmentIndexByOperatorId.has(assignment.operatorId)) {
       firstHardAssignmentIndexByOperatorId.set(assignment.operatorId, index);
     }
@@ -1693,6 +1721,8 @@ function App() {
               if (options.dismissPendingRunConfirmation) {
                 setPendingRunConfirmation(null);
               }
+              const pin = hardAssignmentByOperatorId.get(issue.path.match(/^facilities\.hardAssignments\.([^.]+)$/)?.[1] ?? "");
+              if (pin) setEditMaxedPins(Boolean(pin.maxedOnly));
               focusValidationIssueTarget(issue);
             }}
           >
@@ -1710,6 +1740,33 @@ function App() {
 
   const updateScenario = (updater: (current: OptimizationScenario) => OptimizationScenario) => {
     setScenario((current) => (current ? updater(current) : current));
+  };
+
+  const updateBulkOperators = (update: (operator: GameCatalog["operators"][number], entry: RosterEntry) => RosterEntry) => {
+    if (!bulkOperatorIds?.size) return;
+    updateScenario((current) => ({ ...current, roster: current.roster.map((entry) => {
+      const operator = operatorsById.get(entry.operatorId);
+      return operator && bulkOperatorIds.has(entry.operatorId) ? update(operator, entry) : entry;
+    }) }));
+  };
+
+  const applyBulkFields = (fields: FormData) => {
+    const ownership = String(fields.get("ownership") ?? "");
+    const level = String(fields.get("level") ?? "");
+    const promotion = String(fields.get("promotion") ?? "");
+    const ranks = [String(fields.get("rank1") ?? ""), String(fields.get("rank2") ?? "")];
+    if (!ownership && !level && !promotion && !ranks.some(Boolean)) return;
+    updateBulkOperators((operator, entry) => ({
+      ...entry,
+      owned: ownership ? ownership === "owned" : entry.owned,
+      level: level ? clampOperatorLevel(Number(level)) : entry.level,
+      promotionTier: promotion ? Number(promotion) as RosterEntry["promotionTier"] : entry.promotionTier,
+      baseSkillStates: entry.baseSkillStates.map((state) => {
+        const index = operator.baseSkills.findIndex((skill) => skill.id === state.skillId);
+        const rank = ranks[index];
+        return rank ? { ...state, unlockedRank: Math.min(Number(rank), getMaxSkillRank(operator.baseSkills[index]!)) as SkillRank } : state;
+      }),
+    }));
   };
 
   const updateDemandProfile = (
@@ -1792,12 +1849,12 @@ function App() {
     requestAnimationFrame(() => document.getElementById("results-heading")?.focus());
   };
 
-  const launchOptimization = () => {
+  const launchOptimization = (runScenario: OptimizationScenario, maxed: boolean) => {
     stopActiveWorker();
 
     const runId = nextRunIdRef.current;
     nextRunIdRef.current += 1;
-    const searchConfig = getScenarioSearchConfig(catalog, scenario);
+    const searchConfig = getScenarioSearchConfig(catalog, runScenario);
     const worker = createOptimizerWorker();
     workerRef.current = worker;
     activeRunIdRef.current = runId;
@@ -1816,6 +1873,9 @@ function App() {
     };
     setOptimizationRun({
       runId,
+      maxed,
+      hasWorkTimeGoals: runScenario.facilities.hardAssignments.some((pin) => !pin.maxedOnly && pin.workTimeGoal
+        && pin.workTimeGoal.mode !== "placement_only" && (pin.shift !== "B" || runScenario.options.shiftRotation?.enabled)),
       startedAt: Date.now(),
       progress: startingProgress,
     });
@@ -1847,6 +1907,7 @@ function App() {
           },
         } : current);
         setResult(message.result);
+        setResultIsMaxed(maxed);
         setActiveTab("results");
         return;
       }
@@ -1878,7 +1939,7 @@ function App() {
       setNotices([{ summary: "Could not finish optimization. Try again.", tone: "error", details: "message" in message ? [message.message] : undefined }]);
     };
 
-    worker.postMessage({ type: "start-optimization", runId, catalog, scenario, searchConfig });
+    worker.postMessage({ type: "start-optimization", runId, catalog, scenario: runScenario, searchConfig });
   };
 
   const cancelOptimization = () => {
@@ -1956,23 +2017,24 @@ function App() {
   };
 
   const requestRun = (kind: PendingRunConfirmation["kind"]) => {
-    const nextValidation = validateScenarioAgainstCatalog(catalog, scenario);
+    const runScenario = kind === "maxed" ? createMaxedSetup(catalog, scenario) : scenario;
+    const nextValidation = validateScenarioAgainstCatalog(catalog, runScenario);
     const blockingIssues = nextValidation.issues.filter((issue) => issue.severity === "error");
     const warningIssues = nextValidation.issues.filter((issue) => issue.severity === "warning");
 
     if (blockingIssues.length > 0) {
-      setNotices([]);
+      setNotices(kind === "maxed" ? [{ summary: "Review the maxed setup settings.", tone: "error", details: blockingIssues.map(getValidationIssueLabel).join(" ") }] : []);
       setPendingRunConfirmation(null);
       return;
     }
 
     if (warningIssues.length > 0) {
-      setPendingRunConfirmation({ kind, issues: warningIssues });
+      setPendingRunConfirmation({ kind, scenario: runScenario, issues: warningIssues });
       return;
     }
 
-    if (kind === "optimization") {
-      launchOptimization();
+    if (kind !== "recommendations") {
+      launchOptimization(runScenario, kind === "maxed");
       return;
     }
 
@@ -1984,10 +2046,10 @@ function App() {
       return;
     }
 
-    const { kind } = pendingRunConfirmation;
+    const { kind, scenario: runScenario } = pendingRunConfirmation;
     setPendingRunConfirmation(null);
-    if (kind === "optimization") {
-      launchOptimization();
+    if (kind !== "recommendations") {
+      launchOptimization(runScenario, kind === "maxed");
       return;
     }
 
@@ -2099,7 +2161,7 @@ function App() {
       return;
     }
     const imported = applySkportRosterImport(scenario, preview);
-    setScenario(withExactSearch(imported.scenario));
+    setScenario(prepareWebScenario(imported.scenario));
     setNotices([{
       summary: `Imported ${imported.updatedOperatorCount} operator${imported.updatedOperatorCount === 1 ? "" : "s"} from SKPort.`,
       details: [
@@ -2115,6 +2177,10 @@ function App() {
     const file = event.target.files?.[0];
     if (!file) {
       return;
+    }
+    if (scenarioMenuRef.current?.open) {
+      scenarioMenuRef.current.open = false;
+      scenarioMenuRef.current.querySelector("summary")?.focus();
     }
     try {
       if (!isLikelyJsonFile(file)) {
@@ -2135,7 +2201,8 @@ function App() {
       if (!importedValidation.ok) {
         throw new Error(importedValidation.issues.map((issue) => issue.message).join(" "));
       }
-      setScenario(withExactSearch(hydration.scenario));
+      setScenario(prepareWebScenario(hydration.scenario));
+      setBulkOperatorIds(null);
       setNotices([{ summary: "Imported scenario.", details: getImportDetails(migration, hydration) }]);
     } catch (error) {
       setNotices([{
@@ -2168,9 +2235,15 @@ function App() {
         </div>
         <div className="runActions">
           <button type="button" onClick={() => requestRun("optimization")} disabled={runInProgress}>Optimize</button>
+          <button type="button" className="secondary" onClick={() => requestRun("maxed")} disabled={runInProgress}>Optimize maxed setup</button>
           <button type="button" className="secondary" onClick={() => requestRun("recommendations")} disabled={runInProgress}>Recommend unlocks</button>
         </div>
-        <details className="scenarioMenu">
+        <details className="scenarioMenu" ref={scenarioMenuRef} onKeyDown={(event) => {
+          if (event.key === "Escape" && event.currentTarget.open) {
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }
+        }}>
           <summary>Scenario</summary>
           <div className="scenarioActions">
             <label className="secondary upload">Import JSON<input type="file" accept="application/json,.json" onChange={importScenario} /></label>
@@ -2181,7 +2254,7 @@ function App() {
 
       {optimizationRun && (
         <WorkspaceDialog label="Optimization progress" onDismiss={optimizationRun.completedAt == null ? cancelOptimization : undefined}>
-          <h2 tabIndex={-1}>Finding assignments</h2>
+          <h2 tabIndex={-1}>{optimizationRun.maxed ? "Finding maxed assignments" : "Finding assignments"}</h2>
           <div className="runStatus">
             {optimizationRun.completedAt == null && <span className="runSpinner" role="progressbar" aria-label="Optimization in progress" />}
             <p className="status" role="status">{optimizationRun.completedAt != null
@@ -2192,7 +2265,7 @@ function App() {
             <p>Time elapsed: <strong>{formatElapsedTime(elapsedMs)}</strong></p>
             <div className="heroMetaGrid modalStats">
               <div><span>{scenario.options.shiftRotation?.enabled && scenario.options.shiftRotation.scheduleMode !== "fixed" ? "Plans evaluated" : "Allocation states checked"}</span><strong>{optimizationRun.progress.visitedNodes.toLocaleString()}</strong></div>
-              <div><span>{hasActiveWorkTimeGoals ? "Production score (pts)" : "Best score (pts)"}</span><strong>{formatScorePoints(optimizationRun.progress.bestScore)}</strong></div>
+              <div><span>{optimizationRun.hasWorkTimeGoals ? "Production score (pts)" : "Best score (pts)"}</span><strong>{formatScorePoints(optimizationRun.progress.bestScore)}</strong></div>
             </div>
           </MoreDetails>
           {optimizationRun.completedAt != null
@@ -2388,7 +2461,7 @@ function App() {
               <button type="button" className="secondary" onClick={openSkportImport}>Sync SKPort roster</button>
             </div>
 
-            <div className="rosterWorkspace">
+            <div className={`rosterWorkspace${bulkOperatorIds ? " rosterWorkspaceBulk" : ""}`}>
               <div className="rosterBrowser">
                 <div className="rosterToolbar">
                   <label className="pill rosterSearchField">
@@ -2426,13 +2499,45 @@ function App() {
                 <div className="rosterStats">
                   <article><span>Showing</span><strong>{filteredOperators.length}</strong></article>
                   {rosterOwnedFilter === "all" && <article><span>Matching owned</span><strong>{filteredOwnedOperatorsCount}</strong></article>}
-                  <article><span>Selected</span><strong>{selectedOperator.name}</strong></article>
+                  {!bulkOperatorIds && <article><span>Selected</span><strong>{selectedOperator.name}</strong></article>}
                 </div>
 
-                <a className="rosterEditorJump" href="#operator-editor" onClick={(event) => {
+                <div className="rosterSelectionActions">
+                  <button type="button" className="secondary" aria-pressed={bulkOperatorIds !== null}
+                    onClick={() => setBulkOperatorIds(bulkOperatorIds ? null : new Set())}>Select operators</button>
+                  {bulkOperatorIds && <>
+                    <button type="button" className="secondary" disabled={!filteredOperators.length}
+                      onClick={() => setBulkOperatorIds(new Set([...bulkOperatorIds, ...filteredOperators.map(({ operator }) => operator.id)]))}>Select all matching</button>
+                    <button type="button" className="secondary" disabled={!bulkOperatorIds.size}
+                      onClick={() => setBulkOperatorIds(new Set())}>Clear selection</button>
+                    <span role="status">{bulkOperatorIds.size} selected</span>
+                  </>}
+                </div>
+                {bulkOperatorIds && <div className="rosterBulkEditor">
+                  <button type="button" disabled={!bulkOperatorIds.size} onClick={() => updateBulkOperators(maxOperator)}>Max selected</button>
+                  <form onSubmit={(event) => {
+                    event.preventDefault();
+                    applyBulkFields(new FormData(event.currentTarget));
+                  }}>
+                    <fieldset disabled={!bulkOperatorIds.size}>
+                      <legend>Edit selected operators</legend>
+                      <label>Ownership<select name="ownership"><option value="">Keep existing</option><option value="owned">Owned</option><option value="unowned">Unowned</option></select></label>
+                      <label>Level<input name="level" type="number" min={1} max={MAX_OPERATOR_LEVEL} placeholder="Keep existing" /></label>
+                      <label>Promotion<select name="promotion"><option value="">Keep existing</option>
+                        {([0, 1, 2, 3, 4] as const).map((tier) => <option key={tier} value={tier}>{getPromotionTierLabel(tier)}</option>)}
+                      </select></label>
+                      {[1, 2].map((slot) => <label key={slot}>Base Skill {slot}<select name={`rank${slot}`}>
+                        <option value="">Keep existing</option><option value="0">Locked</option><option value="1">Rank 1</option><option value="2">Rank 2</option>
+                      </select></label>)}
+                      <button type="submit" className="secondary">Apply changes</button>
+                    </fieldset>
+                  </form>
+                </div>}
+
+                {!bulkOperatorIds && <a className="rosterEditorJump" href="#operator-editor" onClick={(event) => {
                   event.preventDefault();
                   document.getElementById("operator-editor")?.focus();
-                }}>Edit selected operator</a>
+                }}>Edit selected operator</a>}
                 <div className="rosterGridScroller">
                   {filteredOperators.length > 0 ? (
                     <div className="portraitGrid">
@@ -2440,9 +2545,17 @@ function App() {
                         <button
                           key={operator.id}
                           type="button"
-                          className={`portraitTile ${selectedOperator.id === operator.id ? "active" : ""} ${owned?.owned ? "owned" : "unowned"}`}
-                          aria-pressed={selectedOperator.id === operator.id}
-                          onClick={() => setSelectedOperatorId(operator.id)}
+                          className={`portraitTile ${(bulkOperatorIds ? bulkOperatorIds.has(operator.id) : selectedOperator.id === operator.id) ? "active" : ""} ${owned?.owned ? "owned" : "unowned"}`}
+                          aria-pressed={bulkOperatorIds ? bulkOperatorIds.has(operator.id) : selectedOperator.id === operator.id}
+                          onClick={() => {
+                            if (!bulkOperatorIds) {
+                              setSelectedOperatorId(operator.id);
+                              return;
+                            }
+                            const selection = new Set(bulkOperatorIds);
+                            if (!selection.delete(operator.id)) selection.add(operator.id);
+                            setBulkOperatorIds(selection);
+                          }}
                         >
                           <div className="portraitFrame">
                             <OperatorPortrait catalog={catalog} operator={operator} className="portraitAvatar" />
@@ -2483,7 +2596,7 @@ function App() {
                 </div>
               </div>
 
-              <aside id="operator-editor" className="operatorEditor" tabIndex={-1} aria-label="Selected operator">
+              {!bulkOperatorIds && <aside id="operator-editor" className="operatorEditor" tabIndex={-1} aria-label="Selected operator">
                 <div className="operatorEditorHeader">
                   <div className="operatorEditorIdentity">
                     <OperatorPortrait catalog={catalog} operator={selectedOperator} className="detailAvatar" />
@@ -2587,6 +2700,7 @@ function App() {
                               rank={state?.unlockedRank ?? 0}
                               className="skillBadgeLarge skillBadgePlain"
                               showOverlay={false}
+                              inspectable
                             />
                             <div>
                               <strong>{skill.name}</strong>
@@ -2594,6 +2708,7 @@ function App() {
                             </div>
                           </div>
                           <select
+                            aria-label={`${skill.name} rank`}
                             value={state?.unlockedRank ?? 0}
                             onChange={(event) => updateScenario((current) => replaceRosterEntry(current, selectedOperator.id, (entry) => ({
                               ...entry,
@@ -2614,7 +2729,7 @@ function App() {
                     );
                   })}
                 </div>
-              </aside>
+              </aside>}
             </div>
           </section>
         )}
@@ -2625,31 +2740,10 @@ function App() {
               <div>
                 <h2>Dijiang layout</h2>
               </div>
-              <span>{scenario.facilities.hardAssignments.length} hard assignment{scenario.facilities.hardAssignments.length === 1 ? "" : "s"}</span>
+              <span>{scenario.facilities.hardAssignments.filter((pin) => !pin.maxedOnly).length} current setup pins</span>
             </div>
 
             <div className="settingsGrid facilitySettings">
-              <label className="toggle settingsToggle">
-                <input
-                  type="checkbox"
-                  checked={scenario.options.maxFacilities}
-                  onChange={(event) => updateScenario((current) => ({
-                    ...current,
-                    options: {
-                      ...current.options,
-                      maxFacilities: event.target.checked,
-                    },
-                  }))}
-                />
-                <span className="labelWithHelp">
-                  <span>Max facilities overlay</span>
-                  <HelpPopover
-                    label="?"
-                    assistiveLabel="How max facilities works"
-                    content="Try a fully upgraded base while keeping your saved room settings. The planner uses a level 5 Control Nexus and level 3 facilities."
-                  />
-                </span>
-              </label>
               <label className="toggle settingsToggle">
                 <input type="checkbox" checked={scenario.options.shiftRotation?.enabled ?? false}
                   onChange={(event) => updateScenario((current) => ({ ...current,
@@ -3025,16 +3119,25 @@ function App() {
                       <h3>Hard assignments</h3>
                       <p>Pin operators to rooms you want them to work in.</p>
                     </div>
-                    <span className="miniStat">{scenario.facilities.hardAssignments.length} pinned</span>
+                    <span className="miniStat">{editablePins.length} pinned</span>
                   </div>
                 </div>
+                <label className="plannerCell pinScope">
+                  <span>Hard assignment scope</span>
+                  <select value={editMaxedPins ? "maxed" : "current"} onChange={(event) => setEditMaxedPins(event.target.value === "maxed")}>
+                    <option value="current">Current setup</option>
+                    <option value="maxed">Maxed setup only</option>
+                  </select>
+                  {editMaxedPins && <small>Pin any operator. These pins take precedence for the same operator in a maxed run.</small>}
+                </label>
                 <div className="hardAssignmentGrid">
                   {scenario.facilities.hardAssignments.map((assignment, index) => {
+                    if (Boolean(assignment.maxedOnly) !== editMaxedPins) return null;
                     const currentOperatorName = operatorsById.get(assignment.operatorId)?.name ?? assignment.operatorId;
                     const operatorOptionIds = Array.from(
                       new Set([
                         assignment.operatorId,
-                        ...getAvailableHardAssignmentOperatorIds(ownedOperators, scenario.facilities.hardAssignments, index),
+                        ...getAvailableHardAssignmentOperatorIds(pinOperators, editablePins, editablePins.indexOf(assignment)),
                       ].filter(Boolean)),
                     );
 
@@ -3076,7 +3179,7 @@ function App() {
                                   roomId: event.target.value,
                                   ...(current.options.shiftRotation?.enabled ? getAvailableHardAssignmentTarget(
                                     event.target.value, hardAssignmentSlotCaps.get(event.target.value) ?? 0,
-                                    current.facilities.hardAssignments, true, index, entry.shift ?? "A",
+                                    relevantPins.filter((pin) => pin.operatorId !== entry.operatorId), true, -1, entry.shift ?? "A",
                                   ) : {}),
                                 } : entry),
                               },
@@ -3137,6 +3240,7 @@ function App() {
                               {
                                 operatorId: nextHardAssignmentOperatorId,
                                 ...nextHardAssignmentTarget,
+                                ...(editMaxedPins ? { maxedOnly: true } : {}),
                               },
                             ]
                           : current.facilities.hardAssignments,
@@ -3285,7 +3389,8 @@ function App() {
             {result ? (
               <div className="resultWorkspace">
                 <article className="resultSummary">
-                  <h3>Expected production</h3>
+                  <h3>{resultIsMaxed ? "Maxed setup" : "Expected production"}</h3>
+                  {resultIsMaxed && <p>All operators and facilities are maxed for this run. Your saved setup is unchanged.</p>}
                   {projectedOutputEntries.length > 0 ? (
                     <div className="summaryOutputs">
                       {projectedOutputEntries.map(([productKind, value]) => <span key={productKind}>{formatLabel(productKind)} {value.toFixed(2)}/hr</span>)}
@@ -3295,6 +3400,7 @@ function App() {
                   {result.warnings.some((warning) => warning !== optimizationSearchWarning) && <p className="warningText">Some settings were skipped or adjusted. See how this plan was chosen.</p>}
                   <MoreDetails label="How this plan was chosen">
                     <p>The planner compares teams using your production priorities and any work-time goals.</p>
+                    <p>Demand profile: <strong>{formatLabel(demandProfile.preset)}</strong>{demandProfile.priorityRecipeId && <> · Priority recipe: <strong>{catalog.recipes.find((recipe) => recipe.id === demandProfile.priorityRecipeId)?.name ?? demandProfile.priorityRecipeId}</strong></>}</p>
                     <p>Total score (pts): <strong>{formatScorePoints(result.totalScore)}</strong></p>
                     {result.search && <p>{result.search.complete ? "Best plan for these settings." : "Best plan found so far."} {result.search.visitedNodes.toLocaleString()} plans or search steps checked.</p>}
                     <p>Control Nexus support is included in expected work time and output.</p>

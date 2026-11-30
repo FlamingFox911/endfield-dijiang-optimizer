@@ -452,6 +452,8 @@ export type WorkTimeGoal =
 export interface HardAssignment {
   operatorId: string;
   roomId: string;
+  /** Reserved for the web app's maxed setup simulation. */
+  maxedOnly?: boolean;
   /** Defaults to A. Shift B pins are inactive when rotation is disabled. */
   shift?: "A" | "B";
   /** Omitted means placement only. Goals use actual work after Mood/rest. */

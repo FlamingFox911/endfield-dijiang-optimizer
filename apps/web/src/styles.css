@@ -1219,6 +1219,46 @@ button.secondary,
   width: 100%;
 }
 
+.rosterSelectionActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.rosterWorkspace.rosterWorkspaceBulk {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rosterBulkEditor {
+  margin-bottom: 12px;
+}
+
+.rosterBulkEditor fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  align-items: end;
+  gap: 8px;
+  min-width: 0;
+  margin: 8px 0 0;
+}
+
+.rosterBulkEditor label {
+  display: grid;
+  gap: 4px;
+}
+
+.rosterBulkEditor input,
+.rosterBulkEditor select {
+  min-width: 0;
+  width: 100%;
+}
+
+.pinScope {
+  max-width: 24rem;
+}
+
 .rosterEditorJump {
   display: none;
 }

@@ -109,7 +109,7 @@ Core user-scenario entities:
 - Production plan
   Stores the exact recipe the user wants each Manufacturing Cabin and Growth Chamber to run.
 - Solver options
-  Includes the max-facilities toggle, unlock ranking mode, and search profile settings.
+  Includes shift rotation, production priorities, unlock ranking, and shared search settings.
 
 ## Optimization model
 
@@ -224,19 +224,11 @@ Current runtime status:
 - the web app runs both optimization and upgrade recommendation work in a dedicated worker and shows progress/cancel UI for each run
 - the data layer can estimate a full Dijiang base-build path from the current operator state to level `90`, Promotion `4`, and all known Base Skill ranks, but the solver does not yet weight room value against that full-build demand model
 
-## Max-facilities scenario
+## Maxed setup
 
-The `max facilities` option is a pure scenario overlay, not a mutation of the saved base state.
+The web action **Optimize maxed setup** builds a temporary scenario with maximum facilities and operator progression, including operators the player does not own. Valid saved recipes and production priorities carry into the run. Rooms without recipes get defaults before search starts. The same worker optimizes staffing for those recipes, then labels the result as a maxed setup.
 
-When enabled, it should:
-
-- simulate a fully upgraded Dijiang with all known maxed rooms, room levels, and slot caps from the active catalog
-- keep the player's roster and base-skill unlock state unchanged
-
-This produces a clean answer to two separate questions:
-
-- "What is best for me right now?"
-- "What would be best if my Dijiang were fully upgraded?"
+The CLI's `--max-facilities` option applies only the facility overlay and uses the scenario's roster and skill ranks.
 
 ## Global hard assignment
 
@@ -246,7 +238,7 @@ The user can hard-assign specific operators to any valid room slot, including Co
 
 Validation rules:
 
-- hard-assigned operators must be owned
+- hard-assigned operators must be owned in a regular run. A maxed-only pin can target any catalog operator and takes precedence for that operator in a maxed run when active.
 - a hard assignment must target a valid room and slot for the active scenario
 - duplicate assignment of one operator to multiple rooms is illegal
 - a room cannot exceed its slot cap after hard assignments are applied
@@ -294,19 +286,20 @@ The GUI should be task-oriented instead of spreadsheet-oriented.
 
 Main layout:
 
-- Left column: roster editor with portraits, filters, and per-operator steppers.
-- Center column: Dijiang planner with Control Nexus, Manufacturing Cabin, Growth Chamber, and Reception Room cards where applicable.
-- Right column: optimization results, projected outputs, and upgrade recommendations.
+- Roster provides portraits, filters, and individual and bulk editing.
+- Dijiang provides facility cards, recipes, shift rotation, and hard assignments.
+- Objectives holds production priorities and unlock recommendation settings.
+- Results shows assignments, projected outputs, and upgrade recommendations.
 
 Controls:
 
-- recipe pickers only, one recipe per room
+- one recipe per Manufacturing Cabin and multiple material slots per Growth Chamber
 - hard assignments always available as optional overrides
 - stepper arrows for operator level, promotion tier, and room level
-- toggles for `current facilities` vs `max facilities`
+- separate `Optimize` and `Optimize maxed setup` actions
 - a `Recommend Unlocks Ranking` selector with `balanced`, `roi`, and `fastest` modes plus inline help text
-- a named optimization profile selector plus a `Search effort` slider from `1` to `100`
-- searchable global hard-assignment picker for any room
+- exhaustive web assignment search with progress and cancellation
+- global hard-assignment picker for any room with current-setup and maxed-only scopes
 - explicit base-skill rank controls so the user can override level-based assumptions
 
 Image usage:

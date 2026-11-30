@@ -6,7 +6,7 @@ This document turns the architecture into concrete on-disk files.
 
 ```text
 catalogs/
-  2026-03-29-v1.1-phase2/
+  2026-04-17-v1.2/
     manifest.json
     progression.json
     operators.json
@@ -182,8 +182,8 @@ Each scenario contains:
 - optional SKPort import metadata and equipped-loadout snapshots
 - facility levels
 - per-room selected recipes
-- global hard assignments
-- solver options such as the max-facilities overlay, unlock ranking mode, and search profile
+- global hard assignments, with optional `maxedOnly: true` for pins used by the web maxed setup action
+- solver options such as unlock ranking mode, search profile, and the CLI facility overlay (`maxFacilities`)
 
 Room availability is also part of scenario validation. For the current catalog:
 

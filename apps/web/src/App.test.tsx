@@ -12,7 +12,7 @@ import gaps from "../../../catalogs/2026-04-17-v1.2/gaps.json";
 import assets from "../../../catalogs/2026-04-17-v1.2/assets.json";
 
 import { createStarterScenario, toGameCatalog, validateScenarioAgainstCatalog } from "@endfield/data";
-import { solveScenario } from "@endfield/optimizer";
+import { normalizeScenario, solveScenario } from "@endfield/optimizer";
 import type { LiveRosterUpdateDocument, SourceRef } from "@endfield/domain";
 
 import { App } from "./App";
@@ -134,6 +134,55 @@ describe("App", () => {
     .find((element) => element.closest(".objectiveWeightField"))
     ?.closest("label")
     ?.querySelector('input[type="range"]') as HTMLInputElement;
+
+  it("runs a maxed simulation from an empty draft and preserves maxed-only pins", async () => {
+    const initial = render(<App />);
+    await screen.findByRole("heading", { name: "Operator roster" });
+    await userEvent.click(screen.getByRole("tab", { name: "Dijiang" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /Hard assignment scope/ }), "maxed");
+    await userEvent.click(screen.getByRole("button", { name: "Add hard assignment" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Operator", exact: true }), "fluorite");
+    const saved = localStorage.getItem("endfield-dijiang-optimizer:draft")!;
+    expect(JSON.parse(saved).facilities.hardAssignments).toEqual([{ operatorId: "fluorite", roomId: "control_nexus", maxedOnly: true }]);
+    initial.unmount();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Operator roster" });
+    await userEvent.click(screen.getByRole("button", { name: "Optimize maxed setup" }));
+    const request = workerInstances[0]!.postMessage.mock.calls[0]![0];
+    expect(request.scenario.roster).toHaveLength(request.catalog.operators.length);
+    expect(request.scenario.roster.every((entry: { owned: boolean; level: number; promotionTier: number; baseSkillStates: { unlockedRank: number }[] }) =>
+      entry.owned && entry.level === 90 && entry.promotionTier === 4 && entry.baseSkillStates.every((skill) => skill.unlockedRank === 2))).toBe(true);
+    expect(request.scenario.facilities.hardAssignments).toEqual([{ operatorId: "fluorite", roomId: "control_nexus" }]);
+    expect(request.scenario.facilities.controlNexus.level).toBe(5);
+    expect(request.scenario.facilities.manufacturingCabins.every((room: { enabled: boolean; level: number; fixedRecipeId?: string }) =>
+      room.enabled && room.level === 3 && room.fixedRecipeId)).toBe(true);
+    const manufacturingProducts = request.scenario.facilities.manufacturingCabins.map((room: { fixedRecipeId: string }) =>
+      recipes.recipes.find((recipe) => recipe.id === room.fixedRecipeId)?.productKind);
+    expect(manufacturingProducts).toEqual(expect.arrayContaining(["operator_exp", "weapon_exp"]));
+    expect(request.scenario.facilities.growthChambers[0].fixedRecipeIds.length).toBeGreaterThan(0);
+    expect(request.scenario.facilities.receptionRoom).toMatchObject({ enabled: true, level: 3 });
+    expect(normalizeScenario(request.catalog, JSON.parse(saved)).scenario.facilities.hardAssignments).toEqual([]);
+    expect(localStorage.getItem("endfield-dijiang-optimizer:draft")).toBe(saved);
+  });
+
+  it("persists bulk changes to the matching operator without changing other operators", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Operator roster" });
+    await userEvent.click(screen.getByRole("button", { name: "Select operators" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Search roster" }), "Fluorite");
+    await userEvent.click(screen.getByRole("button", { name: "Select all matching" }));
+    expect(screen.getByRole("status")).toHaveTextContent("1 selected");
+    await userEvent.click(screen.getByRole("button", { name: "Max selected" }));
+    const readDraft = () => JSON.parse(localStorage.getItem("endfield-dijiang-optimizer:draft")!) as ReturnType<typeof createStarterScenario>;
+    const fluorite = () => readDraft().roster.find((entry) => entry.operatorId === "fluorite");
+    expect(fluorite()).toMatchObject({ owned: true, level: 90, promotionTier: 4 });
+    await userEvent.type(screen.getByRole("spinbutton", { name: "Level" }), "60");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Base Skill 1" }), "1");
+    await userEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(fluorite()).toMatchObject({ owned: true, level: 60, promotionTier: 4 });
+    expect(fluorite()?.baseSkillStates.map((skill) => skill.unlockedRank)).toEqual([1, 2]);
+    expect(readDraft().roster.filter((entry) => entry.owned)).toHaveLength(1);
+  });
   const seedDraft = (ownedOperatorIds: string[]) => {
     localStorage.setItem(
       "endfield-dijiang-optimizer:draft",
@@ -192,7 +241,7 @@ describe("App", () => {
     await userEvent.click(await screen.findByRole("tab", { name: "Dijiang" }));
     const toggle = screen.getByRole("checkbox", { name: "Cabin shift rotation (A/B)" });
     expect(toggle).not.toBeChecked();
-    expect(toggle.closest(".facilitySettings")).toBe(screen.getByRole("checkbox", { name: /Max facilities overlay/ }).closest(".facilitySettings"));
+    expect(screen.queryByRole("checkbox", { name: /Max facilities overlay/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("article", { name: "Cabin shift schedules" })).not.toBeInTheDocument();
     await userEvent.click(toggle);
     expect(screen.getByRole("article", { name: "Cabin shift schedules" })).toBeInTheDocument();
@@ -1884,7 +1933,7 @@ describe("App", () => {
           hardAssignments: [],
         },
         options: {
-          maxFacilities: false,
+          maxFacilities: true,
           upgradeRankingMode: "balanced",
           optimizationProfile: "thorough",
           optimizationEffort: 14,
@@ -1899,7 +1948,7 @@ describe("App", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Manufacturing Cabin 2")).toBeInTheDocument();
-      expect(JSON.parse(localStorage.getItem("endfield-dijiang-optimizer:draft")!).options).toMatchObject({ optimizationProfile: "exhaustive", optimizationEffort: 100 });
+      expect(JSON.parse(localStorage.getItem("endfield-dijiang-optimizer:draft")!).options).toMatchObject({ maxFacilities: false, optimizationProfile: "exhaustive", optimizationEffort: 100 });
     });
   });
 

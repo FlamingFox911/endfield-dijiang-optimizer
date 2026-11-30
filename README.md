@@ -9,7 +9,7 @@ This repository now contains the full shared runtime, a packaged CLI, a browser 
 - Optimize Manufacturing Cabin, Growth Chamber, Control Nexus, and Reception Room assignments from the user's manually entered or explicitly imported roster.
 - Respect globally hard-assigned operators in any room and optimize around those fixed placements.
 - Optionally optimize A/B cabin teams and daily schedules, with fixed-time overrides, separate pins, and Mood-aware downtime forecasts. See [Cabin shift rotation](docs/shift-rotation.md).
-- Simulate a "max facilities" scenario without mutating the user's saved base state.
+- Use **Optimize maxed setup** in the web app to simulate all operators and facilities at full progression while preserving the saved setup.
 - Recommend which operators' Base Skills to unlock next to improve Dijiang output.
 - Support both a CLI workflow and a richer GUI with portraits, input boxes, sliders where applicable, steppers, and facility cards.
 - Keep planning centered on one exact recipe selection per room, with optional hard assignments when the user wants fixed placements.
@@ -21,7 +21,7 @@ This repository now contains the full shared runtime, a packaged CLI, a browser 
 
 - Public Endfield data is fragmented. Operator pages expose many base-skill effects and material costs in text, but some slot caps, unlock requirements, production timings, and load values are inconsistent or image-only in public guides.
 - The official site published a security warning on March 12, 2026 against using unofficial tools that request account authorization. Normal use therefore remains offline and never asks for a GRYPHLINE login. The optional roster import reads a user-selected official response capture locally and ignores authentication headers and cookies.
-- Endfield is already live and updating. Version 1.1 Phase 1 started on March 12, 2026, and Phase 2 is scheduled for March 29, 2026, so all game data must be versioned instead of treated as timeless.
+- Endfield updates can change the roster and game data. The bundled catalog is versioned, and the hosted app overlays validated roster updates.
 - Facility mechanics and established recipes remain immutable, versioned catalog snapshots. The public overlay refreshes operators and newly released rare Growth Chamber resources without cloning the entire catalog.
 
 ## Scope boundary
@@ -37,7 +37,7 @@ This repository now contains the full shared runtime, a packaged CLI, a browser 
 - `docs/catalog-format.md`: concrete catalog bundle and scenario file formats.
 - `apps/cli/`: packaged `endfield-opt` CLI.
 - `apps/web/`: browser-first React UI.
-- `catalogs/2026-03-29-v1.1-phase2/`: the current bundled catalog snapshot.
+- `catalogs/2026-04-17-v1.2/`: the current bundled catalog snapshot.
 - `scenarios/examples/`: starter import/export examples for saved user scenarios.
 - `packages/domain/src/index.ts`: typed contracts for catalogs, scenarios, and results.
 - `packages/optimizer/src/index.ts`: solver and upgrade-advisor interfaces.
@@ -93,7 +93,7 @@ The repo now contains:
 
 - architecture and format docs
 - starter schemas and example scenarios
-- a versioned bundled catalog for the pinned `2026-03-29 / v1.1-phase2` snapshot
+- a versioned bundled catalog for the pinned `2026-04-17 / v1.2` snapshot
 - shared catalog and scenario validation/migration services
 - a branch-and-bound assignment solver with room score breakdowns
 - a long-run Mood-aware scoring model for production rooms and Control Nexus ship-wide support, with projected outputs aligned to those production-side gains
